@@ -2,17 +2,21 @@
 
 :root {
   color-scheme: light;
-  --bg-canvas: #f5f8fc;
+  --bg-canvas: #f7f8fa;
   --bg-surface: #ffffff;
   --bg-muted: #f8fafc;
   --border-subtle: #e2e8f0;
-  --border-card: #dce5f0;
-  --accent-primary: #2562eb;
-  --accent-primary-hover: #1d4ed8;
-  --text-primary: #0f2342;
+  --border-card: #e2e8f0;
+  --accent-primary: #1d56d8;
+  --accent-primary-hover: #1646b8;
+  --accent-soft: #eef4ff;
+  --accent-border: #c7dafc;
+  --text-primary: #0f172a;
   --text-secondary: #475569;
   --text-muted: #64748b;
-  --motion-fast: 150ms;
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-elevated: 0 4px 12px rgba(15, 23, 42, 0.06);
+  --motion-fast: 140ms;
   --ease-out-snappy: cubic-bezier(0.23, 1, 0.32, 1);
 
   --background: var(--bg-canvas);
@@ -23,8 +27,8 @@
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  --font-sans: var(--font-jakarta), "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: var(--font-jetbrains), "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
 html {
@@ -36,13 +40,19 @@ body {
   background: var(--bg-canvas);
   color: var(--text-primary);
   font-family: var(--font-sans);
+  text-rendering: optimizeLegibility;
 }
 
 @layer base {
+  h1,
+  h2 {
+    text-wrap: balance;
+  }
+
   input,
   textarea,
   select {
-    color: #0f2342;
+    color: var(--text-primary);
   }
 
   input::placeholder,
@@ -59,9 +69,49 @@ body {
     transition-timing-function: var(--ease-out-snappy);
   }
 
+  :focus,
   :focus-visible {
-    outline: 2px solid rgba(37, 98, 235, 0.35);
-    outline-offset: 2px;
+    outline: none;
+  }
+
+  input:focus,
+  textarea:focus,
+  select:focus {
+    border-color: var(--accent-primary);
+  }
+}
+
+.canvas-texture {
+  background-color: var(--bg-canvas);
+}
+
+@keyframes enter-up {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-enter {
+  animation: enter-up 180ms var(--ease-out-snappy) both;
+}
+
+@media print {
+  aside,
+  nav,
+  footer,
+  .no-print {
+    display: none !important;
+  }
+
+  body,
+  .canvas-texture {
+    background: #ffffff !important;
+    background-image: none !important;
   }
 }
 

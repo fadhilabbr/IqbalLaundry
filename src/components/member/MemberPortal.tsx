@@ -1,109 +1,231 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
-import { useRouter } from 'next/navigation';
-import { useForm } from 'react-hook-form';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useForm, useWatch } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import {
-  Info,
-  Ticket,
-  Receipt,
-  Copy,
-  Check,
-  Plus,
-  ArrowRight,
+  ArrowCounterClockwise,
   ArrowLeft,
+  ArrowRight,
+  ArrowUpRight,
+  Check,
+  CircleNotch,
   ClockCounterClockwise,
-  Star,
-  SignIn,
+  Copy,
+  Crosshair,
+  Info,
+  MapPin,
+  Plus,
+  Receipt,
   SignOut,
+  Ticket,
+  UserCircle,
+  WarningCircle,
 } from '@phosphor-icons/react';
+import PelangganTamuFlow from '@/components/pelanggan/PelangganTamuFlow';
 import { useApp } from '@/context/AppContext';
-import { formatRupiah } from '@/lib/data';
+import { ApiError } from '@/lib/api/client';
+import { getPelangganMe, updatePelangganMe } from '@/lib/api/pelanggan.api';
+import { getPesananList } from '@/lib/api/pesanan.api';
+import { getVouchers } from '@/lib/api/voucher.api';
 import {
-  loginSchema,
-  memberRegisterSchema,
-  LoginFormValues,
-  MemberRegisterFormValues,
+  buildGoogleMapsDirectionsUrl,
+  buildGoogleMapsEmbedUrl,
+  formatDateID,
+  formatDateTimeID,
+  formatRupiah,
+  formatShortId,
+} from '@/lib/format';
+import { OUTLET_INFO } from '@/lib/outlet';
+import {
+  getOrderStatusMeta,
+  getPaymentStatusMeta,
+  ORDER_FILTER_STATUSES,
+} from '@/lib/status';
+import {
+  pelangganProfileSchema,
+  PelangganProfileFormValues,
 } from '@/lib/validations';
-import { Order, OrderStatus } from '@/types';
+import {
+  PaginationMeta,
+  PelangganProfile,
+  PesananItem,
+  Voucher,
+} from '@/types';
 
-const STATUS_BADGE_MAP: Record<OrderStatus, { label: string; className: string }> = {
-  MENUNGGU_PEMBAYARAN: {
-    label: 'Menunggu Pembayaran',
-    className: 'bg-amber-50 text-amber-700 border border-amber-200',
-  },
-  DITERIMA: {
-    label: 'Diterima',
-    className: 'bg-blue-50 text-[#2562eb] border border-blue-200',
-  },
-  DICUCI: {
-    label: 'Dicuci',
-    className: 'bg-blue-50 text-[#2562eb] border border-blue-200',
-  },
-  DISETRIKA: {
-    label: 'Disetrika',
-    className: 'bg-sky-50 text-sky-700 border border-sky-200',
-  },
-  SIAP_DIKIRIM: {
-    label: 'Siap Dikirim',
-    className: 'bg-sky-50 text-sky-700 border border-sky-200',
-  },
-  SELESAI: {
-    label: 'Selesai',
-    className: 'bg-emerald-50 text-emerald-700 border border-emerald-200',
-  },
-  GAGAL: {
-    label: 'Dibatalkan',
-    className: 'bg-red-50 text-red-700 border border-red-200',
-  },
-};
-
-function OrderStatusBadge({ status }: { status: OrderStatus }) {
-  const meta = STATUS_BADGE_MAP[status] ?? {
-    label: status.replace('_', ' '),
-    className: 'bg-slate-100 text-[#475569] border border-[#e2e8f0]',
-  };
+function OrderStatusBadge({
+  status,
+  short = false,
+}: {
+  status: string;
+  short?: boolean;
+}) {
+  const meta = getOrderStatusMeta(status);
   return (
     <span
-      className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold whitespace-nowrap ${meta.className}`}
+      className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold whitespace-nowrap ${meta.badgeClass}`}
     >
-      {meta.label}
+      {short ? meta.shortLabel : meta.label}
     </span>
   );
 }
 
 export default function MemberPortal() {
-  const router = useRouter();
+  'use no memo';
+
   const {
     memberTab,
     setMemberTab,
-    orders,
-    vouchers,
-    selectedHistoryOrder,
-    setSelectedHistoryOrder,
-    setGuestStep,
+    setPreselectedVoucherId,
     currentUser,
+    setCurrentUser,
+    isLoggingOut,
     logout,
     showToast,
   } = useApp();
 
-  const [copiedVoucher, setCopiedVoucher] = useState<string | null>(null);
+  const [profile, setProfile] = useState<PelangganProfile | null>(null);
+  const [overviewOrders, setOverviewOrders] = useState<PesananItem[]>([]);
+  const [overviewTotal, setOverviewTotal] = useState<number>(0);
+  const [orders, setOrders] = useState<PesananItem[]>([]);
+  const [ordersPagination, setOrdersPagination] = useState<PaginationMeta | null>(null);
+  const [ordersPage, setOrdersPage] = useState<number>(1);
+  const [ordersStatusFilter, setOrdersStatusFilter] = useState<string>('ALL');
+  const [selectedOrder, setSelectedOrder] = useState<PesananItem | null>(null);
+  const [vouchers, setVouchers] = useState<Voucher[]>([]);
+
+  const [isLoadingProfile, setIsLoadingProfile] = useState<boolean>(true);
+  const [isLoadingOrders, setIsLoadingOrders] = useState<boolean>(true);
+  const [isLoadingVouchers, setIsLoadingVouchers] = useState<boolean>(true);
+  const [dataError, setDataError] = useState<string | null>(null);
+
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [showMobileDetail, setShowMobileDetail] = useState<boolean>(false);
-  const [isLoggingOut, setIsLoggingOut] = useState<boolean>(false);
+  const [isSavingProfile, setIsSavingProfile] = useState<boolean>(false);
+  const [isLocating, setIsLocating] = useState<boolean>(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const handleLogout = async () => {
-    if (isLoggingOut) return;
-    setIsLoggingOut(true);
+  const profileForm = useForm<PelangganProfileFormValues>({
+    resolver: zodResolver(pelangganProfileSchema),
+    defaultValues: {
+      nama_lengkap: '',
+      no_telp: '',
+      alamat: '',
+      latitude: undefined,
+      longitude: undefined,
+    },
+  });
+
+  const watchedAlamat = useWatch({ control: profileForm.control, name: 'alamat' });
+  const watchedLat = useWatch({ control: profileForm.control, name: 'latitude' });
+  const watchedLng = useWatch({ control: profileForm.control, name: 'longitude' });
+  const { errors: profileErrors } = profileForm.formState;
+
+  const loadOverviewOrders = useCallback(async () => {
     try {
-      await logout();
-      router.push('/login');
-      router.refresh();
-    } finally {
-      setIsLoggingOut(false);
+      const res = await getPesananList({ page: 1, limit: 20, status: 'ALL' });
+      const list = Array.isArray(res.data) ? res.data : [];
+      setOverviewOrders(list);
+      setOverviewTotal(res.meta?.pagination?.total ?? list.length);
+    } catch {
+      // Non-blocking fallback; loadOrders surfaces API errors
     }
-  };
+  }, []);
+
+  const loadProfileAndVouchers = useCallback(async () => {
+    setIsLoadingProfile(true);
+    setIsLoadingVouchers(true);
+    setDataError(null);
+
+    const [profileRes, voucherRes] = await Promise.allSettled([
+      getPelangganMe(),
+      getVouchers(),
+    ]);
+
+    if (profileRes.status === 'fulfilled' && profileRes.value.data) {
+      const p = profileRes.value.data;
+      setProfile(p);
+      profileForm.reset({
+        nama_lengkap: p.nama_lengkap,
+        no_telp: p.no_telp,
+        alamat: p.alamat || '',
+        latitude: p.latitude ?? undefined,
+        longitude: p.longitude ?? undefined,
+      });
+      setCurrentUser((prev) =>
+        prev
+          ? {
+              ...prev,
+              id_pelanggan: p.id_pelanggan,
+              nama_lengkap: p.nama_lengkap,
+              email: p.email,
+              no_telp: p.no_telp,
+              alamat: p.alamat,
+              latitude: p.latitude,
+              longitude: p.longitude,
+            }
+          : prev
+      );
+    } else if (profileRes.status === 'rejected') {
+      const err = profileRes.reason;
+      setDataError(err instanceof ApiError ? err.message : 'Gagal memuat profil member.');
+    }
+    setIsLoadingProfile(false);
+
+    if (voucherRes.status === 'fulfilled') {
+      setVouchers(Array.isArray(voucherRes.value.data) ? voucherRes.value.data : []);
+    }
+    setIsLoadingVouchers(false);
+  }, [profileForm, setCurrentUser]);
+
+  const loadOrders = useCallback(async (page: number, status: string) => {
+    setIsLoadingOrders(true);
+    try {
+      const res = await getPesananList({
+        page,
+        limit: 10,
+        status,
+      });
+      const list = Array.isArray(res.data) ? res.data : [];
+      setOrders(list);
+      setOrdersPagination(res.meta?.pagination ?? null);
+      setSelectedOrder((prev) => {
+        if (prev && list.some((o) => o.id_pesanan === prev.id_pesanan)) {
+          return list.find((o) => o.id_pesanan === prev.id_pesanan) || list[0] || null;
+        }
+        return list[0] || null;
+      });
+    } catch (err) {
+      const msg =
+        err instanceof ApiError ? err.message : 'Gagal memuat riwayat pesanan.';
+      setDataError(msg);
+    } finally {
+      setIsLoadingOrders(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    Promise.resolve().then(() => {
+      if (cancelled) return;
+      void loadProfileAndVouchers();
+      void loadOverviewOrders();
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [loadProfileAndVouchers, loadOverviewOrders]);
+
+  useEffect(() => {
+    let cancelled = false;
+    Promise.resolve().then(() => {
+      if (cancelled) return;
+      void loadOrders(ordersPage, ordersStatusFilter);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [loadOrders, ordersPage, ordersStatusFilter]);
 
   useEffect(() => {
     return () => {
@@ -113,296 +235,200 @@ export default function MemberPortal() {
     };
   }, []);
 
-  const loginForm = useForm<LoginFormValues>({
-    resolver: zodResolver(loginSchema),
-    defaultValues: {
-      identity: 'budisantoso',
-      password: 'member123',
-    },
-  });
-
-  const registerForm = useForm<MemberRegisterFormValues>({
-    resolver: zodResolver(memberRegisterSchema),
-    defaultValues: {
-      fullname: '',
-      waNumber: '',
-      username: '',
-      password: '',
-    },
-  });
-
-  const handleRegister = (data: MemberRegisterFormValues) => {
-    showToast(
-      `Pendaftaran member "${data.fullname}" berhasil. Selamat datang di Iqbal Laundry.`,
-      'success'
-    );
-    registerForm.reset();
-    setMemberTab('BERANDA');
-  };
-
-  const handleLogin = () => {
-    showToast('Login member berhasil.', 'success');
-    setMemberTab('BERANDA');
-  };
-
-  const copyCode = (code: string) => {
-    navigator.clipboard?.writeText(code);
-    setCopiedVoucher(code);
-    showToast(`Kode voucher ${code} disalin ke clipboard.`, 'success');
-    if (copyTimerRef.current) {
-      clearTimeout(copyTimerRef.current);
-    }
-    copyTimerRef.current = setTimeout(() => setCopiedVoucher(null), 2000);
+  const handleLogout = () => {
+    if (isLoggingOut) return;
+    void logout();
   };
 
   const handleStartOrder = () => {
-    setGuestStep(1);
-    router.push('/dashboard');
+    setMemberTab('PESAN');
   };
 
-  const handleOpenOrderDetail = (ord: Order, fromBeranda = false) => {
-    setSelectedHistoryOrder(ord);
+  const handleOpenOrderDetail = (ord: PesananItem, fromBeranda = false) => {
+    setSelectedOrder(ord);
     setShowMobileDetail(true);
     if (fromBeranda) {
       setMemberTab('RIWAYAT');
     }
   };
 
-  const activeOrdersCount = orders.filter(
-    (ord) => ord.status !== 'SELESAI' && ord.status !== 'GAGAL'
+  const handleCopyText = (text: string, key: string, label: string) => {
+    navigator.clipboard?.writeText(text);
+    setCopiedKey(key);
+    showToast(`${label} ${text} disalin ke clipboard.`, 'success');
+    if (copyTimerRef.current) {
+      clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = setTimeout(() => setCopiedKey(null), 2000);
+  };
+
+  const handleDetectLocation = () => {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      showToast('Browser tidak mendukung akses lokasi GPS.', 'error');
+      return;
+    }
+    setIsLocating(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const lat = Number(pos.coords.latitude.toFixed(6));
+        const lng = Number(pos.coords.longitude.toFixed(6));
+        profileForm.setValue('latitude', lat, { shouldValidate: true });
+        profileForm.setValue('longitude', lng, { shouldValidate: true });
+        setIsLocating(false);
+        showToast(`Koordinat GPS terdeteksi (${lat}, ${lng}).`, 'success');
+      },
+      () => {
+        setIsLocating(false);
+        showToast('Gagal mengakses lokasi GPS. Silakan isi alamat manual.', 'info');
+      },
+      { enableHighAccuracy: true, timeout: 8000 }
+    );
+  };
+
+  const handleSaveProfile = async (data: PelangganProfileFormValues) => {
+    if (isSavingProfile) return;
+    setIsSavingProfile(true);
+    try {
+      const res = await updatePelangganMe({
+        nama_lengkap: data.nama_lengkap.trim(),
+        no_telp: data.no_telp.trim(),
+        alamat: data.alamat.trim(),
+        ...(typeof data.latitude === 'number' && Number.isFinite(data.latitude)
+          ? { latitude: data.latitude }
+          : {}),
+        ...(typeof data.longitude === 'number' && Number.isFinite(data.longitude)
+          ? { longitude: data.longitude }
+          : {}),
+      });
+      setProfile((prev) =>
+        prev
+          ? {
+              ...prev,
+              nama_lengkap: data.nama_lengkap.trim(),
+              no_telp: data.no_telp.trim(),
+              alamat: res.data.alamat ?? data.alamat.trim(),
+              latitude: res.data.latitude ?? data.latitude ?? null,
+              longitude: res.data.longitude ?? data.longitude ?? null,
+            }
+          : prev
+      );
+      setCurrentUser((prev) =>
+        prev
+          ? {
+              ...prev,
+              nama_lengkap: data.nama_lengkap.trim(),
+              no_telp: data.no_telp.trim(),
+              alamat: res.data.alamat ?? data.alamat.trim(),
+              latitude: res.data.latitude ?? data.latitude ?? null,
+              longitude: res.data.longitude ?? data.longitude ?? null,
+            }
+          : prev
+      );
+      showToast(res.message || 'Profil & alamat berhasil diperbarui.', 'success');
+    } catch (err) {
+      const msg =
+        err instanceof ApiError ? err.message : 'Gagal memperbarui profil member.';
+      showToast(msg, 'error');
+    } finally {
+      setIsSavingProfile(false);
+    }
+  };
+
+  const onProfileInvalid = () => {
+    showToast('Mohon periksa kembali data profil dan koordinat Anda.', 'error');
+  };
+
+  const activeOrdersCount = overviewOrders.filter(
+    (ord) => ord.status_pesanan !== 'selesai' && ord.status_pesanan !== 'dibatalkan'
   ).length;
 
+  const displayName =
+    profile?.nama_lengkap || currentUser?.nama_lengkap || currentUser?.email || 'Member';
+
   return (
-    <div className="flex-1 flex flex-col bg-[#f5f8fc] min-h-full p-4 sm:p-6 lg:p-8">
-      {/* Page Header */}
-      <header className="flex flex-col gap-1 mb-6">
-        <h1 className="text-2xl sm:text-[28px] font-bold tracking-tight text-[#0f2342] leading-tight">
-          {memberTab === 'BERANDA' && 'Beranda Member'}
-          {memberTab === 'DAFTAR' && 'Daftar Member Baru'}
-          {memberTab === 'LOGIN' && 'Masuk Akun Member'}
-          {memberTab === 'RIWAYAT' && 'Riwayat Pesanan'}
-          {memberTab === 'VOUCHER' && 'Voucher & Promo'}
-          {memberTab === 'PROFIL' && 'Profil & Pengaturan Akun'}
-        </h1>
-        <p className="text-sm text-[#475569]">
-          {memberTab === 'BERANDA' &&
-            'Selamat datang kembali, Budi. Pesan laundry rutin lebih cepat dengan poin dan kupon member.'}
-          {memberTab === 'DAFTAR' &&
-            'Buat akun member untuk mengumpulkan poin loyalitas dan menikmati promo eksklusif.'}
-          {memberTab === 'LOGIN' && 'Masuk ke akun member Iqbal Laundry Anda.'}
-          {memberTab === 'RIWAYAT' && 'Pantau status cucian dan rincian invoice transaksi Anda.'}
-          {memberTab === 'VOUCHER' && 'Salin kode kupon aktif untuk potongan langsung saat pemesanan.'}
-          {memberTab === 'PROFIL' && 'Ringkasan identitas member, kontak WhatsApp, dan alamat utama.'}
-        </p>
-      </header>
-
-      {/* =========================================================================
-          LOGIN MEMBER
-      ========================================================================== */}
-      {memberTab === 'LOGIN' && (
-        <div className="max-w-xl mx-auto md:mx-0 w-full bg-white border border-[#dce5f0] rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col gap-5">
-          <form onSubmit={loginForm.handleSubmit(handleLogin)} noValidate className="flex flex-col gap-4">
-            <div>
-              <label htmlFor="member-login-identity" className="block text-xs font-semibold text-[#0f2342] mb-1.5">
-                Username / Nomor WhatsApp
-              </label>
-              <input
-                id="member-login-identity"
-                type="text"
-                autoComplete="username"
-                {...loginForm.register('identity')}
-                placeholder="budisantoso atau 081234567890"
-                className={`w-full bg-[#f8fafc] border rounded-lg px-3.5 py-2.5 text-sm text-[#0f2342] placeholder:text-[#64748b] transition duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2562eb]/30 ${
-                  loginForm.formState.errors.identity
-                    ? 'border-red-400 focus:border-red-500'
-                    : 'border-[#cbd5e1] focus:border-[#2562eb]'
-                }`}
-              />
-              {loginForm.formState.errors.identity && (
-                <p className="text-xs text-red-600 mt-1.5 font-medium">
-                  {loginForm.formState.errors.identity.message}
-                </p>
-              )}
-            </div>
-
-            <div>
-              <div className="flex justify-between items-center mb-1.5">
-                <label htmlFor="member-login-password" className="text-xs font-semibold text-[#0f2342]">
-                  Password
-                </label>
+    <div className="flex-1 flex flex-col min-h-full p-4 sm:p-6 lg:p-8 gap-6">
+      <header className="no-print flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 border-b border-[#e2e8f0]">
+        <div className="flex flex-col gap-1 min-w-0">
+          <h1 className="text-2xl sm:text-[26px] font-bold tracking-tight text-[#0f172a] leading-tight">
+            {memberTab === 'BERANDA' && 'Beranda Member'}
+            {memberTab === 'PESAN' && 'Pesan Laundry Baru'}
+            {memberTab === 'RIWAYAT' && 'Riwayat Pesanan'}
+            {memberTab === 'VOUCHER' && 'Voucher & Promo'}
+            {memberTab === 'PROFIL' && 'Profil & Alamat Utama'}
+          </h1>
+          {memberTab === 'BERANDA' ? (
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[#475569] mt-1">
+              <span className="font-medium text-[#0f172a]">Halo {displayName}</span>
+              <span aria-hidden="true">·</span>
+              {profile?.alamat ? (
                 <button
                   type="button"
-                  onClick={() => showToast('Tautan reset password dikirim ke WhatsApp terdaftar.', 'info')}
-                  className="text-xs font-medium text-[#2562eb] hover:text-[#1d4ed8] hover:underline cursor-pointer transition duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2562eb]/30 rounded"
+                  onClick={() => setMemberTab('PROFIL')}
+                  title={profile.alamat}
+                  className="inline-flex items-center gap-1 text-[#475569] hover:text-[#0f172a] cursor-pointer transition-colors min-w-0"
                 >
-                  Lupa password?
+                  <MapPin size={13} weight="fill" className="text-[#64748b] shrink-0" aria-hidden="true" />
+                  <span className="max-w-[260px] sm:max-w-[380px] truncate">{profile.alamat}</span>
                 </button>
-              </div>
-              <input
-                id="member-login-password"
-                type="password"
-                autoComplete="current-password"
-                {...loginForm.register('password')}
-                placeholder="Masukkan password"
-                className={`w-full bg-[#f8fafc] border rounded-lg px-3.5 py-2.5 text-sm text-[#0f2342] placeholder:text-[#64748b] transition duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2562eb]/30 ${
-                  loginForm.formState.errors.password
-                    ? 'border-red-400 focus:border-red-500'
-                    : 'border-[#cbd5e1] focus:border-[#2562eb]'
-                }`}
-              />
-              {loginForm.formState.errors.password && (
-                <p className="text-xs text-red-600 mt-1.5 font-medium">
-                  {loginForm.formState.errors.password.message}
-                </p>
-              )}
-            </div>
-
-            <button
-              type="submit"
-              className="mt-1 bg-[#2562eb] hover:bg-[#1d4ed8] text-white font-semibold text-sm h-11 rounded-lg transition duration-150 ease-out shadow-sm cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2562eb]/30 active:scale-[0.98] whitespace-nowrap"
-            >
-              Masuk ke Akun Member
-            </button>
-          </form>
-
-          <div className="text-center text-xs text-[#475569] border-t border-[#e2e8f0] pt-4">
-            Belum punya akun member?{' '}
-            <button
-              type="button"
-              onClick={() => setMemberTab('DAFTAR')}
-              className="text-[#2562eb] font-semibold hover:text-[#1d4ed8] hover:underline cursor-pointer transition duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2562eb]/30 rounded"
-            >
-              Daftar Sekarang
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* =========================================================================
-          REGISTRASI MEMBER
-      ========================================================================== */}
-      {memberTab === 'DAFTAR' && (
-        <div className="max-w-xl mx-auto md:mx-0 w-full bg-white border border-[#dce5f0] rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col gap-5">
-          {Object.keys(registerForm.formState.errors).length > 0 && (
-            <div className="bg-red-50 border border-red-200 rounded-xl p-4 text-xs text-red-800">
-              <p className="font-bold mb-0.5">Periksa data pendaftaran</p>
-              <p>Mohon perbaiki kolom yang ditandai merah di bawah ini.</p>
-            </div>
-          )}
-
-          <form onSubmit={registerForm.handleSubmit(handleRegister)} noValidate className="flex flex-col gap-4">
-            <div>
-              <label htmlFor="member-reg-fullname" className="block text-xs font-semibold text-[#0f2342] mb-1.5">
-                Nama Lengkap
-              </label>
-              <input
-                id="member-reg-fullname"
-                type="text"
-                autoComplete="name"
-                {...registerForm.register('fullname')}
-                placeholder="Nama sesuai KTP atau identitas"
-                className={`w-full bg-[#f8fafc] border rounded-lg px-3.5 py-2.5 text-sm text-[#0f2342] placeholder:text-[#64748b] transition duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2562eb]/30 ${
-                  registerForm.formState.errors.fullname
-                    ? 'border-red-400 focus:border-red-500'
-                    : 'border-[#cbd5e1] focus:border-[#2562eb]'
-                }`}
-              />
-              {registerForm.formState.errors.fullname && (
-                <p className="text-xs text-red-600 mt-1.5 font-medium">
-                  {registerForm.formState.errors.fullname.message}
-                </p>
-              )}
-            </div>
-
-            <div>
-              <label htmlFor="member-reg-wa" className="block text-xs font-semibold text-[#0f2342] mb-1.5">
-                Nomor WhatsApp Aktif
-              </label>
-              <input
-                id="member-reg-wa"
-                type="tel"
-                autoComplete="tel"
-                {...registerForm.register('waNumber')}
-                placeholder="081234567890"
-                className={`w-full bg-[#f8fafc] border rounded-lg px-3.5 py-2.5 text-sm text-[#0f2342] placeholder:text-[#64748b] tabular-nums transition duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2562eb]/30 ${
-                  registerForm.formState.errors.waNumber
-                    ? 'border-red-400 focus:border-red-500'
-                    : 'border-[#cbd5e1] focus:border-[#2562eb]'
-                }`}
-              />
-              {registerForm.formState.errors.waNumber ? (
-                <p className="text-xs text-red-600 mt-1.5 font-medium">
-                  {registerForm.formState.errors.waNumber.message}
-                </p>
               ) : (
-                <p className="text-xs text-[#64748b] mt-1">Kurir akan menghubungi Anda melalui nomor ini.</p>
+                <button
+                  type="button"
+                  onClick={() => setMemberTab('PROFIL')}
+                  className="text-[#1d56d8] hover:underline font-medium cursor-pointer"
+                >
+                  Atur alamat penjemputan
+                </button>
               )}
             </div>
+          ) : (
+            <p className="text-xs sm:text-sm text-[#475569] mt-1">
+              {memberTab === 'PESAN' &&
+                'Alamat utama dan voucher promo member Anda terhubung otomatis.'}
+              {memberTab === 'RIWAYAT' &&
+                'Daftar riwayat pesanan beserta rincian tagihan & invoice transaksi.'}
+              {memberTab === 'VOUCHER' &&
+                'Pilih voucher aktif untuk langsung digunakan pada pesanan laundry baru.'}
+              {memberTab === 'PROFIL' &&
+                'Perbarui kontak WhatsApp dan titik Google Maps penjemputan utama.'}
+            </p>
+          )}
+        </div>
 
-            <div>
-              <label htmlFor="member-reg-username" className="block text-xs font-semibold text-[#0f2342] mb-1.5">
-                Username
-              </label>
-              <input
-                id="member-reg-username"
-                type="text"
-                autoComplete="username"
-                {...registerForm.register('username')}
-                placeholder="Username huruf kecil tanpa spasi"
-                className={`w-full bg-[#f8fafc] border rounded-lg px-3.5 py-2.5 text-sm text-[#0f2342] placeholder:text-[#64748b] transition duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2562eb]/30 ${
-                  registerForm.formState.errors.username
-                    ? 'border-red-400 focus:border-red-500'
-                    : 'border-[#cbd5e1] focus:border-[#2562eb]'
-                }`}
-              />
-              {registerForm.formState.errors.username && (
-                <p className="text-xs text-red-600 mt-1.5 font-medium">
-                  {registerForm.formState.errors.username.message}
-                </p>
-              )}
-            </div>
-
-            <div>
-              <label htmlFor="member-reg-password" className="block text-xs font-semibold text-[#0f2342] mb-1.5">
-                Kata Sandi (Password)
-              </label>
-              <input
-                id="member-reg-password"
-                type="password"
-                autoComplete="new-password"
-                {...registerForm.register('password')}
-                placeholder="Minimal 6 karakter"
-                className={`w-full bg-[#f8fafc] border rounded-lg px-3.5 py-2.5 text-sm text-[#0f2342] placeholder:text-[#64748b] transition duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2562eb]/30 ${
-                  registerForm.formState.errors.password
-                    ? 'border-red-400 focus:border-red-500'
-                    : 'border-[#cbd5e1] focus:border-[#2562eb]'
-                }`}
-              />
-              {registerForm.formState.errors.password && (
-                <p className="text-xs text-red-600 mt-1.5 font-medium">
-                  {registerForm.formState.errors.password.message}
-                </p>
-              )}
-            </div>
-
-            <button
-              type="submit"
-              className="mt-1 bg-[#2562eb] hover:bg-[#1d4ed8] text-white font-semibold text-sm h-11 rounded-lg transition duration-150 ease-out shadow-sm cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2562eb]/30 active:scale-[0.98] whitespace-nowrap"
-            >
-              Daftar Member Sekarang
-            </button>
-          </form>
-
-          <div className="text-center text-xs text-[#475569] border-t border-[#e2e8f0] pt-4">
-            Sudah memiliki akun?{' '}
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {memberTab === 'BERANDA' && (
             <button
               type="button"
-              onClick={() => setMemberTab('LOGIN')}
-              className="text-[#2562eb] font-semibold hover:text-[#1d4ed8] hover:underline cursor-pointer transition duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2562eb]/30 rounded"
+              onClick={handleStartOrder}
+              className="inline-flex items-center justify-center gap-1.5 bg-[#1d56d8] hover:bg-[#1646b8] text-white font-semibold text-xs sm:text-sm h-10 px-4 rounded-lg transition duration-150 ease-out cursor-pointer active:scale-[0.98] whitespace-nowrap"
             >
-              Masuk di sini
+              <Plus size={15} weight="bold" aria-hidden="true" />
+              <span>Pesan Laundry</span>
             </button>
-          </div>
+          )}
+          {memberTab !== 'PESAN' && (
+            <button
+              type="button"
+              onClick={() => {
+                void loadProfileAndVouchers();
+                void loadOverviewOrders();
+                void loadOrders(ordersPage, ordersStatusFilter);
+              }}
+              className="inline-flex items-center gap-1.5 bg-white border border-[#e2e8f0] hover:border-[#cbd5e1] hover:bg-[#f8fafc] text-xs font-semibold text-[#475569] hover:text-[#0f172a] h-10 px-3.5 rounded-lg cursor-pointer transition duration-150 ease-out active:scale-[0.98]"
+            >
+              <ArrowCounterClockwise size={14} weight="bold" aria-hidden="true" />
+              <span>Muat Ulang</span>
+            </button>
+          )}
+        </div>
+      </header>
+
+      {dataError && (
+        <div
+          role="alert"
+          className="bg-red-50 border border-red-200 text-red-900 rounded-xl p-3.5 text-xs font-semibold flex items-center gap-2.5"
+        >
+          <WarningCircle size={18} weight="fill" className="text-red-600 shrink-0" aria-hidden="true" />
+          <span>{dataError}</span>
         </div>
       )}
 
@@ -410,314 +436,434 @@ export default function MemberPortal() {
           BERANDA MEMBER
       ========================================================================== */}
       {memberTab === 'BERANDA' && (
-        <div className="space-y-6">
-          {/* Primary Action Hero */}
-          <section className="bg-[#2562eb] text-white rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div className="space-y-1.5 max-w-xl">
-              <h2 className="text-lg sm:text-xl font-bold tracking-tight">
-                Jemput cucian langsung dari rumah Anda
-              </h2>
-              <p className="text-xs sm:text-sm text-blue-100 leading-relaxed">
-                Pilih layanan kiloan, setrika, atau karpet dengan jadwal pickup fleksibel setiap hari.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={handleStartOrder}
-              className="inline-flex items-center justify-center gap-2 bg-white hover:bg-blue-50 text-[#2562eb] font-bold text-sm px-5 h-11 rounded-xl transition duration-150 ease-out shadow-sm cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/70 active:scale-[0.98] whitespace-nowrap shrink-0"
-            >
-              <Plus size={16} weight="bold" aria-hidden="true" />
-              <span>Pesan Laundry Baru</span>
-            </button>
-          </section>
-
-          {/* Single-Source Loyalty & Active Order Summary */}
+        <div className="animate-enter space-y-6">
           <section className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="bg-white border border-[#dce5f0] rounded-2xl p-4 sm:p-6 shadow-sm flex items-center justify-between gap-4">
+            <div className="bg-white border border-[#e2e8f0] rounded-xl p-5 flex items-center justify-between gap-4">
               <div className="space-y-1">
                 <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#475569]">
-                  <Star size={14} weight="fill" className="text-amber-500" aria-hidden="true" />
-                  <span>Member Gold</span>
+                  <Ticket size={15} weight="fill" className="text-[#1d56d8]" aria-hidden="true" />
+                  <span>Voucher Tersedia</span>
                 </div>
-                <p className="text-2xl font-bold text-[#0f2342] tabular-nums">1.250 Poin</p>
-                <p className="text-xs text-[#64748b] tabular-nums">
-                  {vouchers.length} voucher diskon aktif siap dipakai
+                <p className="text-2xl font-bold text-[#0f172a] tabular-nums">
+                  {isLoadingVouchers ? '...' : `${vouchers.length} Promo`}
                 </p>
+                <p className="text-xs text-[#64748b]">Siap dipakai saat checkout</p>
               </div>
               <button
                 type="button"
                 onClick={() => setMemberTab('VOUCHER')}
-                className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#2562eb] bg-[#eff6ff] hover:bg-blue-100 border border-blue-200 px-3.5 h-10 rounded-lg transition duration-150 ease-out cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2562eb]/30 active:scale-[0.98] whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1 text-xs font-semibold text-[#1d56d8] hover:text-[#1646b8] cursor-pointer whitespace-nowrap shrink-0"
               >
                 <span>Lihat Voucher</span>
-                <ArrowRight size={13} weight="bold" aria-hidden="true" />
+                <ArrowRight size={14} weight="bold" aria-hidden="true" />
               </button>
             </div>
 
-            <div className="bg-white border border-[#dce5f0] rounded-2xl p-4 sm:p-6 shadow-sm flex items-center justify-between gap-4">
+            <div className="bg-white border border-[#e2e8f0] rounded-xl p-5 flex items-center justify-between gap-4">
               <div className="space-y-1">
                 <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#475569]">
-                  <ClockCounterClockwise size={14} weight="bold" className="text-[#2562eb]" aria-hidden="true" />
+                  <ClockCounterClockwise size={15} weight="bold" className="text-[#1d56d8]" aria-hidden="true" />
                   <span>Pesanan Berjalan</span>
                 </div>
-                <p className="text-2xl font-bold text-[#0f2342] tabular-nums">
-                  {activeOrdersCount} Aktif
+                <p className="text-2xl font-bold text-[#0f172a] tabular-nums">
+                  {isLoadingOrders ? '...' : `${activeOrdersCount} Aktif`}
                 </p>
                 <p className="text-xs text-[#64748b] tabular-nums">
-                  Total {orders.length} transaksi tercatat
+                  Total {overviewTotal} transaksi tercatat
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setMemberTab('RIWAYAT')}
-                className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0f2342] bg-[#f8fafc] hover:bg-slate-100 border border-[#e2e8f0] px-3.5 h-10 rounded-lg transition duration-150 ease-out cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2562eb]/30 active:scale-[0.98] whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1 text-xs font-semibold text-[#1d56d8] hover:text-[#1646b8] cursor-pointer whitespace-nowrap shrink-0"
               >
                 <span>Buka Riwayat</span>
-                <ArrowRight size={13} weight="bold" aria-hidden="true" />
+                <ArrowRight size={14} weight="bold" aria-hidden="true" />
               </button>
             </div>
           </section>
 
-          {/* Recent / Active Orders */}
-          <section className="bg-white border border-[#dce5f0] rounded-2xl p-4 sm:p-6 shadow-sm">
-            <div className="flex items-center justify-between gap-3 mb-4">
-              <h2 className="font-bold text-[#0f2342] text-base">Pesanan Terakhir</h2>
+          <section className="bg-white border border-[#e2e8f0] rounded-xl overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-[#f1f5f9] flex items-center justify-between gap-3">
+              <h2 className="font-semibold text-[#0f172a] text-sm">Pesanan Terakhir</h2>
               <button
                 type="button"
                 onClick={() => setMemberTab('RIWAYAT')}
-                className="inline-flex items-center gap-1 text-xs text-[#2562eb] hover:text-[#1d4ed8] font-semibold hover:underline cursor-pointer transition duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2562eb]/30 rounded whitespace-nowrap"
+                className="inline-flex items-center gap-1 text-xs text-[#1d56d8] hover:text-[#1646b8] font-semibold hover:underline cursor-pointer whitespace-nowrap"
               >
                 <span>Semua Riwayat</span>
-                <ArrowRight size={12} weight="bold" aria-hidden="true" />
+                <ArrowRight size={14} weight="bold" aria-hidden="true" />
               </button>
             </div>
 
-            <div className="space-y-3">
-              {orders.slice(0, 3).map((ord) => (
-                <button
-                  key={ord.id}
-                  type="button"
-                  onClick={() => handleOpenOrderDetail(ord, true)}
-                  className="w-full text-left border border-[#e2e8f0] bg-[#f8fafc] hover:bg-slate-50 hover:border-blue-300 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition duration-150 ease-out cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2562eb]/30 active:scale-[0.98]"
-                >
-                  <div className="space-y-0.5">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="font-bold text-sm text-[#0f2342] tabular-nums">{ord.id}</span>
-                      <span className="text-xs text-[#64748b] tabular-nums">· {ord.createdAt}</span>
+            {isLoadingOrders && overviewOrders.length === 0 ? (
+              <div className="divide-y divide-[#f1f5f9]">
+                {[1, 2].map((i) => (
+                  <div key={i} className="px-5 py-4 flex items-center justify-between gap-4">
+                    <div className="space-y-2 flex-1">
+                      <div className="h-3.5 w-32 rounded bg-[#f1f5f9] animate-pulse" />
+                      <div className="h-4 w-48 rounded bg-[#f1f5f9] animate-pulse" />
                     </div>
-                    <p className="text-xs text-[#475569] tabular-nums">
-                      {ord.serviceName} · {ord.weight} {ord.unit}
-                    </p>
+                    <div className="h-5 w-24 rounded bg-[#f1f5f9] animate-pulse" />
                   </div>
-                  <div className="flex items-center justify-between sm:justify-end gap-3">
-                    <span className="text-sm font-bold text-[#0f2342] tabular-nums">
-                      {formatRupiah(ord.total)}
-                    </span>
-                    <OrderStatusBadge status={ord.status} />
-                  </div>
-                </button>
-              ))}
+                ))}
+              </div>
+            ) : overviewOrders.length === 0 ? (
+              <div className="px-5 py-10 text-center space-y-2">
+                <p className="text-sm font-semibold text-[#0f172a]">Belum ada riwayat pesanan</p>
+                <p className="text-xs text-[#64748b]">
+                  Buat pesanan pertama Anda untuk mulai memantau cucian di sini.
+                </p>
+                <div className="pt-1">
+                  <button
+                    type="button"
+                    onClick={handleStartOrder}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#1d56d8] hover:text-[#1646b8] hover:underline cursor-pointer"
+                  >
+                    <span>Pesan sekarang</span>
+                    <ArrowRight size={13} weight="bold" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="divide-y divide-[#f1f5f9]">
+                {overviewOrders.slice(0, 3).map((ord) => (
+                  <button
+                    key={ord.id_pesanan}
+                    type="button"
+                    onClick={() => handleOpenOrderDetail(ord, true)}
+                    className="w-full text-left px-5 py-3.5 hover:bg-[#f8fafc] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 transition-colors cursor-pointer"
+                  >
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-mono font-semibold text-xs text-[#0f172a] bg-[#f8fafc] border border-[#e2e8f0] px-2 py-0.5 rounded">
+                          {formatShortId(ord.id_pesanan)}
+                        </span>
+                        <span className="text-xs text-[#64748b] tabular-nums">
+                          {formatDateTimeID(ord.created_at)}
+                        </span>
+                      </div>
+                      <p className="text-xs sm:text-sm font-medium text-[#0f172a] truncate">
+                        {ord.jenis_cucian}
+                        {typeof ord.berat === 'number' ? ` · ${ord.berat} kg` : ''}
+                      </p>
+                    </div>
+                    <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
+                      <span className="text-sm font-bold text-[#0f172a] tabular-nums">
+                        {formatRupiah(ord.total_harga)}
+                      </span>
+                      <OrderStatusBadge status={ord.status_pesanan} />
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </section>
+
+          <section className="bg-white border border-[#e2e8f0] rounded-xl px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <MapPin size={16} weight="fill" className="text-[#1d56d8] shrink-0 mt-0.5" aria-hidden="true" />
+              <div className="min-w-0 space-y-0.5">
+                <p className="text-xs font-semibold text-[#0f172a]">Outlet {OUTLET_INFO.name}</p>
+                <p className="text-xs text-[#475569] leading-relaxed">{OUTLET_INFO.fullAddress}</p>
+                <p className="text-[11px] text-[#64748b] tabular-nums">
+                  Buka setiap hari {OUTLET_INFO.operationalHours}
+                </p>
+              </div>
             </div>
+            <a
+              href={buildGoogleMapsDirectionsUrl(OUTLET_INFO.lat, OUTLET_INFO.lng, OUTLET_INFO.fullAddress)}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 text-xs font-semibold text-[#1d56d8] hover:text-[#1646b8] hover:underline whitespace-nowrap shrink-0"
+            >
+              <span>Buka Maps</span>
+              <ArrowUpRight size={14} weight="bold" aria-hidden="true" />
+            </a>
           </section>
         </div>
       )}
 
       {/* =========================================================================
-          RIWAYAT & DETAIL INVOICE
+          PESAN LAUNDRY BARU (TERTANAM DI PORTAL MEMBER)
+      ========================================================================== */}
+      {memberTab === 'PESAN' && (
+        <PelangganTamuFlow
+          embeddedMode="member"
+          onOrderCompletedGoToHistory={() => {
+            setMemberTab('RIWAYAT');
+            setOrdersPage(1);
+            setOrdersStatusFilter('ALL');
+            void loadOverviewOrders();
+            void loadOrders(1, 'ALL');
+          }}
+        />
+      )}
+
+      {/* =========================================================================
+          RIWAYAT PESANAN & INVOICE
       ========================================================================== */}
       {memberTab === 'RIWAYAT' && (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
-          {/* Order List: hidden on mobile when mobile detail view is open */}
+        <div className="animate-enter grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
           <div
-            className={`${
-              showMobileDetail && selectedHistoryOrder ? 'hidden lg:flex' : 'flex'
-            } lg:col-span-2 bg-white border border-[#dce5f0] rounded-2xl p-4 sm:p-6 shadow-sm flex-col gap-4`}
+            className={`no-print ${
+              showMobileDetail && selectedOrder ? 'hidden lg:flex' : 'flex'
+            } lg:col-span-2 bg-white border border-[#dce5f0] rounded-2xl p-5 sm:p-6 shadow-[var(--shadow-card)] flex-col gap-4`}
           >
-            <div className="flex items-center justify-between border-b border-[#e2e8f0] pb-3">
-              <h2 className="font-bold text-[#0f2342] text-base">Daftar Transaksi</h2>
-              <span className="text-xs font-medium text-[#64748b] tabular-nums">
-                {orders.length} pesanan
-              </span>
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#e2e8f0] pb-3.5">
+              <h2 className="font-bold text-[#0f2342] text-base">Daftar Pesanan Anda</h2>
+              <select
+                aria-label="Filter status pesanan"
+                value={ordersStatusFilter}
+                onChange={(e) => {
+                  setOrdersStatusFilter(e.target.value);
+                  setOrdersPage(1);
+                }}
+                className="bg-[#f8fafc] border border-[#cbd5e1] rounded-lg px-3 py-1.5 text-xs font-semibold text-[#0f2342] cursor-pointer"
+              >
+                <option value="ALL">Semua Status</option>
+                {ORDER_FILTER_STATUSES.map((st) => (
+                  <option key={st} value={st}>
+                    {getOrderStatusMeta(st).label}
+                  </option>
+                ))}
+              </select>
             </div>
 
-            {/* Mobile Cards (< md) */}
-            <div className="md:hidden space-y-3">
-              {orders.map((ord) => {
-                const isSelected = selectedHistoryOrder?.id === ord.id;
-                return (
+            {isLoadingOrders ? (
+              <div className="space-y-3">
+                {[1, 2, 3].map((i) => (
+                  <div key={i} className="h-16 rounded-xl bg-[#f8fafc] border border-[#e2e8f0] animate-pulse" />
+                ))}
+              </div>
+            ) : orders.length === 0 ? (
+              <div className="border border-dashed border-[#cbd5e1] bg-[#f8fafc] rounded-xl p-8 text-center space-y-2">
+                <p className="text-sm font-bold text-[#0f2342]">Tidak ada pesanan ditemukan</p>
+                <p className="text-xs text-[#64748b]">
+                  Ubah filter status atau buat pesanan laundry baru.
+                </p>
+              </div>
+            ) : (
+              <>
+                <div className="md:hidden space-y-3">
+                  {orders.map((ord) => {
+                    const isSelected = selectedOrder?.id_pesanan === ord.id_pesanan;
+                    return (
+                      <button
+                        key={ord.id_pesanan}
+                        type="button"
+                        onClick={() => handleOpenOrderDetail(ord)}
+                        className={`w-full text-left border rounded-xl p-4 space-y-2.5 cursor-pointer transition duration-150 ease-out active:scale-[0.99] ${
+                          isSelected
+                            ? 'border-[#1d56d8] bg-[#eef4ff]/60'
+                            : 'border-[#e2e8f0] bg-[#f8fafc]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono font-bold text-xs text-[#0f2342]">
+                            {formatShortId(ord.id_pesanan)}
+                          </span>
+                          <OrderStatusBadge status={ord.status_pesanan} />
+                        </div>
+                        <p className="text-xs font-semibold text-[#0f2342]">{ord.jenis_cucian}</p>
+                        <div className="flex items-center justify-between pt-2 border-t border-[#e2e8f0]">
+                          <span className="font-extrabold text-sm text-[#1d56d8] tabular-nums">
+                            {formatRupiah(ord.total_harga)}
+                          </span>
+                          <span className="text-xs text-[#64748b] tabular-nums">
+                            {formatDateTimeID(ord.created_at)}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="hidden md:block border border-[#e2e8f0] rounded-xl overflow-hidden">
+                  <div className="bg-[#f8fafc] px-4 py-2.5 border-b border-[#e2e8f0] grid grid-cols-12 gap-3 text-xs font-bold text-[#475569]">
+                    <span className="col-span-3">ID & Tanggal</span>
+                    <span className="col-span-3">Jenis Cucian</span>
+                    <span className="col-span-3 text-right">Total</span>
+                    <span className="col-span-3 text-right">Status</span>
+                  </div>
+                  <div className="divide-y divide-[#e2e8f0]">
+                    {orders.map((ord) => {
+                      const isSelected = selectedOrder?.id_pesanan === ord.id_pesanan;
+                      return (
+                        <button
+                          key={ord.id_pesanan}
+                          type="button"
+                          onClick={() => handleOpenOrderDetail(ord)}
+                          className={`w-full text-left px-4 py-3.5 grid grid-cols-12 gap-3 items-center cursor-pointer transition duration-150 ease-out ${
+                            isSelected
+                              ? 'bg-[#eef4ff]/70 shadow-[inset_3px_0_0_#1d56d8]'
+                              : 'bg-white hover:bg-[#f8fafc]'
+                          }`}
+                        >
+                          <span className="col-span-3 min-w-0 block">
+                            <span className="inline-block font-mono font-bold text-xs text-[#0f2342]">
+                              {formatShortId(ord.id_pesanan)}
+                            </span>
+                            <span className="block text-[11px] text-[#64748b] tabular-nums mt-0.5">
+                              {formatDateTimeID(ord.created_at)}
+                            </span>
+                          </span>
+                          <span className="col-span-3 min-w-0 block">
+                            <span className="block text-xs font-semibold text-[#0f2342] truncate">
+                              {ord.jenis_cucian}
+                            </span>
+                            {typeof ord.berat === 'number' && (
+                              <span className="block text-[11px] text-[#64748b] tabular-nums mt-0.5">
+                                {ord.berat} kg
+                              </span>
+                            )}
+                          </span>
+                          <span className="col-span-3 text-right font-extrabold text-xs text-[#0f2342] tabular-nums whitespace-nowrap">
+                            {formatRupiah(ord.total_harga)}
+                          </span>
+                          <span className="col-span-3 flex justify-end">
+                            <OrderStatusBadge status={ord.status_pesanan} short />
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </>
+            )}
+
+            {ordersPagination && ordersPagination.total_pages > 1 && (
+              <div className="flex items-center justify-between pt-2 border-t border-[#e2e8f0] text-xs">
+                <span className="text-[#64748b] tabular-nums">
+                  Halaman {ordersPagination.page} dari {ordersPagination.total_pages} ({ordersPagination.total} total)
+                </span>
+                <div className="flex items-center gap-2">
                   <button
-                    key={ord.id}
                     type="button"
-                    onClick={() => handleOpenOrderDetail(ord)}
-                    className={`w-full text-left border rounded-xl p-4 space-y-2.5 cursor-pointer transition duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2562eb]/30 active:scale-[0.98] ${
-                      isSelected
-                        ? 'border-[#2562eb] bg-[#eff6ff]/60'
-                        : 'border-[#e2e8f0] bg-[#f8fafc] hover:bg-slate-50'
-                    }`}
+                    disabled={ordersPage <= 1 || isLoadingOrders}
+                    onClick={() => setOrdersPage((p) => Math.max(1, p - 1))}
+                    className="px-3 h-8 rounded-lg border border-[#e2e8f0] bg-white hover:bg-[#f8fafc] font-semibold text-[#0f2342] disabled:opacity-50 cursor-pointer"
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold text-sm text-[#0f2342] tabular-nums">{ord.id}</span>
-                      <OrderStatusBadge status={ord.status} />
-                    </div>
-                    <div className="space-y-0.5">
-                      <p className="text-xs font-medium text-[#0f2342] tabular-nums">
-                        {ord.serviceName} · {ord.weight} {ord.unit}
-                      </p>
-                      <p className="text-xs text-[#64748b] tabular-nums">{ord.createdAt}</p>
-                    </div>
-                    <div className="flex items-center justify-between pt-2 border-t border-[#e2e8f0]">
-                      <span className="font-bold text-sm text-[#2562eb] tabular-nums">
-                        {formatRupiah(ord.total)}
-                      </span>
-                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#2562eb]">
-                        <span>Lihat Invoice</span>
-                        <ArrowRight size={12} weight="bold" aria-hidden="true" />
-                      </span>
-                    </div>
+                    Sebelumnya
                   </button>
-                );
-              })}
-            </div>
-
-            {/* Desktop Aligned Rows (md+) */}
-            <div className="hidden md:block border border-[#e2e8f0] rounded-xl overflow-hidden">
-              <div className="bg-[#f8fafc] px-4 py-2.5 border-b border-[#e2e8f0] grid grid-cols-12 gap-3 text-xs font-semibold text-[#475569]">
-                <span className="col-span-4">Order & Tanggal</span>
-                <span className="col-span-3">Layanan</span>
-                <span className="col-span-2 text-right">Total</span>
-                <span className="col-span-3 text-right">Status</span>
+                  <button
+                    type="button"
+                    disabled={ordersPage >= ordersPagination.total_pages || isLoadingOrders}
+                    onClick={() => setOrdersPage((p) => p + 1)}
+                    className="px-3 h-8 rounded-lg border border-[#e2e8f0] bg-white hover:bg-[#f8fafc] font-semibold text-[#0f2342] disabled:opacity-50 cursor-pointer"
+                  >
+                    Berikutnya
+                  </button>
+                </div>
               </div>
-              <div className="divide-y divide-[#e2e8f0]">
-                {orders.map((ord) => {
-                  const isSelected = selectedHistoryOrder?.id === ord.id;
-                  return (
-                    <button
-                      key={ord.id}
-                      type="button"
-                      onClick={() => handleOpenOrderDetail(ord)}
-                      className={`w-full text-left px-4 py-3.5 grid grid-cols-12 gap-3 items-center cursor-pointer transition duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#2562eb]/30 active:scale-[0.98] ${
-                        isSelected ? 'bg-[#eff6ff]/70' : 'bg-white hover:bg-[#f8fafc]'
-                      }`}
-                    >
-                      <span className="col-span-4 min-w-0 block">
-                        <span className="block font-bold text-sm text-[#0f2342] tabular-nums">
-                          {ord.id}
-                        </span>
-                        <span className="block text-xs text-[#64748b] tabular-nums mt-0.5">
-                          {ord.createdAt}
-                        </span>
-                      </span>
-                      <span className="col-span-3 min-w-0 block">
-                        <span className="block text-xs font-medium text-[#0f2342] truncate">
-                          {ord.serviceName}
-                        </span>
-                        <span className="block text-xs text-[#64748b] tabular-nums mt-0.5">
-                          {ord.weight} {ord.unit}
-                        </span>
-                      </span>
-                      <span className="col-span-2 text-right font-bold text-xs text-[#0f2342] tabular-nums">
-                        {formatRupiah(ord.total)}
-                      </span>
-                      <span className="col-span-3 flex justify-end">
-                        <OrderStatusBadge status={ord.status} />
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+            )}
           </div>
 
-          {/* Invoice Detail Panel */}
-          {selectedHistoryOrder && (
+          {selectedOrder && (
             <div
               className={`${
                 showMobileDetail ? 'flex' : 'hidden lg:flex'
-              } bg-white border border-[#dce5f0] rounded-2xl p-4 sm:p-6 shadow-sm flex-col gap-5`}
+              } bg-white border border-[#dce5f0] rounded-2xl p-5 sm:p-6 shadow-[var(--shadow-card)] print:border-0 print:shadow-none flex-col gap-5`}
             >
-              {/* Mobile Back Button */}
               <button
                 type="button"
                 onClick={() => setShowMobileDetail(false)}
-                className="lg:hidden inline-flex items-center gap-1.5 self-start text-xs font-semibold text-[#2562eb] hover:text-[#1d4ed8] bg-[#eff6ff] border border-blue-200 px-3 h-9 rounded-lg transition duration-150 ease-out cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2562eb]/30 active:scale-[0.98]"
+                className="no-print lg:hidden inline-flex items-center gap-1.5 self-start text-xs font-semibold text-[#1d56d8] bg-[#eef4ff] border border-[#c7dafc] px-3 h-9 rounded-lg cursor-pointer"
               >
                 <ArrowLeft size={14} weight="bold" aria-hidden="true" />
                 <span>Kembali ke Daftar Riwayat</span>
               </button>
 
               <div className="flex items-start justify-between gap-3">
-                <div>
-                  <span className="text-xs font-semibold text-[#2562eb]">Detail Invoice</span>
-                  <h2 className="text-xl font-bold text-[#0f2342] mt-0.5 tabular-nums">
-                    {selectedHistoryOrder.id}
-                  </h2>
-                  <p className="text-xs text-[#64748b] mt-0.5 tabular-nums">
-                    {selectedHistoryOrder.createdAt}
+                <div className="min-w-0">
+                  <span className="text-xs font-bold text-[#1d56d8]">Invoice Pesanan</span>
+                  <p className="text-[11px] text-[#64748b] mt-0.5">
+                    {OUTLET_INFO.name} · {OUTLET_INFO.shortAddress}
+                  </p>
+                  <div className="flex items-center gap-2 mt-1">
+                    <h2 className="font-mono text-xs font-bold text-[#0f2342] break-all">
+                      {selectedOrder.id_pesanan}
+                    </h2>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleCopyText(selectedOrder.id_pesanan, 'order-id', 'ID Pesanan')
+                      }
+                      aria-label="Salin ID pesanan"
+                      className="no-print p-1 rounded-md text-[#64748b] hover:text-[#1d56d8] hover:bg-[#eef4ff] cursor-pointer shrink-0"
+                    >
+                      {copiedKey === 'order-id' ? (
+                        <Check size={14} weight="bold" className="text-emerald-600" aria-hidden="true" />
+                      ) : (
+                        <Copy size={14} weight="bold" aria-hidden="true" />
+                      )}
+                    </button>
+                  </div>
+                  <p className="text-xs text-[#64748b] mt-1 tabular-nums">
+                    {formatDateTimeID(selectedOrder.created_at)}
                   </p>
                 </div>
-                <OrderStatusBadge status={selectedHistoryOrder.status} />
+                <OrderStatusBadge status={selectedOrder.status_pesanan} />
               </div>
 
-              <div className="border-t border-b border-[#e2e8f0] py-4 text-xs space-y-2.5">
+              <div className="border-t border-b border-dashed border-[#cbd5e1] py-4 text-xs space-y-2.5">
                 <div className="flex justify-between gap-4">
-                  <span className="text-[#64748b]">Layanan</span>
+                  <span className="text-[#64748b]">Jenis Cucian</span>
                   <span className="font-semibold text-[#0f2342] text-right">
-                    {selectedHistoryOrder.serviceName}
+                    {selectedOrder.jenis_cucian}
                   </span>
                 </div>
-                <div className="flex justify-between gap-4">
-                  <span className="text-[#64748b]">Berat / Volume</span>
-                  <span className="font-semibold text-[#0f2342] tabular-nums">
-                    {selectedHistoryOrder.weight} {selectedHistoryOrder.unit}
-                  </span>
-                </div>
-                <div className="flex justify-between gap-4">
-                  <span className="text-[#64748b] shrink-0">Alamat Pickup</span>
-                  <span className="text-[#0f2342] text-right">{selectedHistoryOrder.address}</span>
-                </div>
-                <div className="flex justify-between gap-4">
-                  <span className="text-[#64748b]">Metode Bayar</span>
-                  <span className="font-semibold text-[#0f2342]">
-                    {selectedHistoryOrder.paymentMethod}
-                  </span>
-                </div>
-                <div className="flex justify-between gap-4">
-                  <span className="text-[#64748b]">Biaya Layanan</span>
-                  <span className="text-[#0f2342] tabular-nums">
-                    {formatRupiah(selectedHistoryOrder.serviceTotal)}
-                  </span>
-                </div>
-                <div className="flex justify-between gap-4">
-                  <span className="text-[#64748b]">Ongkos Kirim</span>
-                  <span className="text-[#0f2342] tabular-nums">
-                    {formatRupiah(selectedHistoryOrder.deliveryFee)}
-                  </span>
-                </div>
-                {selectedHistoryOrder.discount > 0 && (
+                {typeof selectedOrder.berat === 'number' && (
                   <div className="flex justify-between gap-4">
-                    <span className="text-[#64748b]">Diskon Voucher</span>
-                    <span className="font-semibold text-emerald-700 tabular-nums">
-                      -{formatRupiah(selectedHistoryOrder.discount)}
+                    <span className="text-[#64748b]">Berat</span>
+                    <span className="font-semibold text-[#0f2342] tabular-nums">
+                      {selectedOrder.berat} kg
                     </span>
                   </div>
                 )}
-                <div className="flex justify-between items-center pt-2.5 border-t border-[#e2e8f0] text-sm font-bold">
-                  <span className="text-[#0f2342]">Total Bayar</span>
-                  <span className="text-[#2562eb] tabular-nums">
-                    {formatRupiah(selectedHistoryOrder.total)}
+                {selectedOrder.alamat_jemput && (
+                  <div className="flex justify-between gap-4">
+                    <span className="text-[#64748b] shrink-0">Alamat Jemput</span>
+                    <span className="text-[#0f2342] text-right">
+                      {selectedOrder.alamat_jemput}
+                    </span>
+                  </div>
+                )}
+                {selectedOrder.biaya_logistik && (
+                  <div className="flex justify-between gap-4">
+                    <span className="text-[#64748b]">Biaya Logistik</span>
+                    <span className="text-[#0f2342] tabular-nums">
+                      {formatRupiah(selectedOrder.biaya_logistik)}
+                    </span>
+                  </div>
+                )}
+                {selectedOrder.status_pembayaran && (
+                  <div className="flex justify-between items-center gap-4">
+                    <span className="text-[#64748b]">Status Pembayaran</span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                        getPaymentStatusMeta(selectedOrder.status_pembayaran).badgeClass
+                      }`}
+                    >
+                      {getPaymentStatusMeta(selectedOrder.status_pembayaran).label}
+                    </span>
+                  </div>
+                )}
+                <div className="flex justify-between items-center pt-3 border-t border-[#e2e8f0] text-sm font-bold">
+                  <span className="text-[#0f2342]">Total Tagihan</span>
+                  <span className="text-[#1d56d8] text-base font-extrabold tabular-nums">
+                    {formatRupiah(selectedOrder.total_harga)}
                   </span>
                 </div>
               </div>
 
               <button
                 type="button"
-                onClick={() =>
-                  showToast(`Struk invoice digital ${selectedHistoryOrder.id} siap diunduh.`, 'info')
-                }
-                className="w-full inline-flex items-center justify-center gap-2 bg-[#f8fafc] border border-[#cbd5e1] hover:bg-slate-100 text-xs font-bold text-[#0f2342] h-11 rounded-lg transition duration-150 ease-out cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2562eb]/30 active:scale-[0.98] whitespace-nowrap"
+                onClick={() => window.print()}
+                className="no-print w-full inline-flex items-center justify-center gap-2 bg-[#f8fafc] border border-[#cbd5e1] hover:bg-slate-100 text-xs font-bold text-[#0f2342] h-11 rounded-lg cursor-pointer whitespace-nowrap active:scale-[0.98]"
               >
-                <Receipt size={15} weight="bold" aria-hidden="true" />
-                <span>Unduh Struk / Invoice</span>
+                <Receipt size={16} weight="bold" aria-hidden="true" />
+                <span>Cetak / Simpan Invoice</span>
               </button>
             </div>
           )}
@@ -725,77 +871,87 @@ export default function MemberPortal() {
       )}
 
       {/* =========================================================================
-          VOUCHER PROMO
+          VOUCHER DISKON (COUPON TICKET CARDS)
       ========================================================================== */}
       {memberTab === 'VOUCHER' && (
-        <div className="bg-white border border-[#dce5f0] rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col gap-5">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {vouchers.map((v) => {
-              const isCopied = copiedVoucher === v.code;
-              const discountHighlight =
-                v.discountType === 'PERCENT'
-                  ? `Diskon ${v.discountValue}%`
-                  : `Potongan ${formatRupiah(v.discountValue)}`;
-
-              return (
-                <div
-                  key={v.code}
-                  className="border border-[#dce5f0] bg-[#f8fafc] rounded-xl p-4 sm:p-5 flex flex-col justify-between gap-4"
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="space-y-1.5">
-                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold bg-[#eff6ff] text-[#2562eb] border border-blue-200 px-2.5 py-0.5 rounded-full">
-                        <Ticket size={12} weight="fill" aria-hidden="true" />
-                        <span>Kupon Aktif</span>
-                      </span>
-                      <p className="text-xl font-bold text-[#2562eb] tabular-nums pt-0.5">
-                        {discountHighlight}
+        <div className="animate-enter bg-white border border-[#dce5f0] rounded-2xl p-5 sm:p-6 shadow-[var(--shadow-card)] flex flex-col gap-5">
+          {isLoadingVouchers ? (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {[1, 2].map((i) => (
+                <div key={i} className="h-40 rounded-xl bg-[#f8fafc] border border-[#e2e8f0] animate-pulse" />
+              ))}
+            </div>
+          ) : vouchers.length === 0 ? (
+            <div className="border border-dashed border-[#cbd5e1] bg-[#f8fafc] rounded-xl p-8 text-center space-y-2">
+              <Ticket size={32} weight="duotone" className="text-[#1d56d8] mx-auto" aria-hidden="true" />
+              <p className="text-sm font-bold text-[#0f2342]">Belum ada voucher aktif</p>
+              <p className="text-xs text-[#64748b]">
+                Promo dan diskon member terbaru akan muncul di halaman ini.
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {vouchers.map((v) => {
+                return (
+                  <div
+                    key={v.id_voucher}
+                    className="relative border border-[#c7dafc] bg-[#f8fafc] rounded-xl overflow-hidden flex flex-col justify-between"
+                  >
+                    <div className="p-5 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1 text-[11px] font-bold bg-[#eef4ff] text-[#1d56d8] border border-[#c7dafc] px-2.5 py-0.5 rounded-lg">
+                          <Ticket size={14} weight="fill" aria-hidden="true" />
+                          <span>Voucher Promo</span>
+                        </span>
+                        <span className="text-[11px] font-medium text-[#64748b] tabular-nums">
+                          s/d {formatDateID(v.tanggal_akhir)}
+                        </span>
+                      </div>
+                      <p className="text-2xl font-extrabold text-[#1d56d8] tabular-nums pt-1">
+                        Potongan {formatRupiah(v.nilai_diskon)}
                       </p>
-                      <p className="text-xs text-[#475569]">{v.description}</p>
+                      <p className="text-xs text-[#475569] tabular-nums">
+                        Periode: {formatDateID(v.tanggal_mulai)} – {formatDateID(v.tanggal_akhir)}
+                      </p>
                     </div>
-                  </div>
 
-                  <div className="border-t border-[#e2e8f0] pt-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div className="space-y-0.5">
+                    <div className="relative border-t border-dashed border-[#cbd5e1] bg-white px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <span
+                        aria-hidden="true"
+                        className="absolute -left-2 -top-2 size-4 rounded-full bg-white border-r border-[#c7dafc]"
+                      />
+                      <span
+                        aria-hidden="true"
+                        className="absolute -right-2 -top-2 size-4 rounded-full bg-white border-l border-[#c7dafc]"
+                      />
+
                       <p className="font-mono font-bold text-sm text-[#0f2342] tracking-wider">
-                        {v.code}
+                        {v.kode}
                       </p>
-                      <p className="text-xs font-medium text-[#64748b] tabular-nums">
-                        Min. transaksi {formatRupiah(v.minOrder)}
-                      </p>
-                    </div>
 
-                    <button
-                      type="button"
-                      onClick={() => copyCode(v.code)}
-                      className={`inline-flex items-center justify-center gap-1.5 font-semibold text-xs px-4 h-10 rounded-lg transition duration-150 ease-out shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2562eb]/30 active:scale-[0.98] whitespace-nowrap ${
-                        isCopied
-                          ? 'bg-emerald-600 text-white border border-emerald-600'
-                          : 'bg-white border border-[#cbd5e1] hover:border-[#2562eb] hover:bg-[#eff6ff] text-[#2562eb]'
-                      }`}
-                    >
-                      {isCopied ? (
-                        <>
-                          <Check size={14} weight="bold" aria-hidden="true" />
-                          <span>Tersalin</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy size={14} weight="bold" aria-hidden="true" />
-                          <span>Salin Kode</span>
-                        </>
-                      )}
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPreselectedVoucherId(v.id_voucher);
+                          showToast(`Voucher ${v.kode} siap dipakai pada formulir pesanan.`, 'success');
+                          setMemberTab('PESAN');
+                        }}
+                        className="inline-flex items-center justify-center gap-1.5 font-semibold text-xs px-4 h-9 rounded-lg shrink-0 cursor-pointer whitespace-nowrap transition duration-150 ease-out active:scale-[0.98] bg-[#1d56d8] hover:bg-[#1646b8] text-white"
+                      >
+                        <Ticket size={14} weight="bold" aria-hidden="true" />
+                        <span>Pakai Voucher</span>
+                      </button>
+                    </div>
                   </div>
-                </div>
-              );
-            })}
-          </div>
+                );
+              })}
+            </div>
+          )}
 
           <div className="flex items-start sm:items-center gap-2.5 text-xs text-[#475569] bg-[#f8fafc] p-3.5 rounded-xl border border-[#e2e8f0]">
-            <Info size={16} weight="fill" className="text-[#2562eb] shrink-0 mt-0.5 sm:mt-0" aria-hidden="true" />
+            <Info size={16} weight="fill" className="text-[#1d56d8] shrink-0 mt-0.5 sm:mt-0" aria-hidden="true" />
             <span>
-              Tempel kode voucher pada langkah konfirmasi pesanan untuk memotong total tagihan secara otomatis.
+              Voucher yang dipilih akan langsung terpasang pada formulir Pesan Laundry.
             </span>
           </div>
         </div>
@@ -805,61 +961,228 @@ export default function MemberPortal() {
           PROFIL MEMBER
       ========================================================================== */}
       {memberTab === 'PROFIL' && (
-        <div className="bg-white border border-[#dce5f0] rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col gap-5 max-w-2xl">
-          <div className="flex items-center gap-4 pb-4 border-b border-[#e2e8f0]">
-            <div className="size-14 rounded-full bg-[#2562eb] text-white font-bold text-lg flex items-center justify-center shrink-0">
-              BS
+        <div className="animate-enter grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+          <div className="bg-white border border-[#dce5f0] rounded-2xl p-5 sm:p-6 shadow-[var(--shadow-card)] flex flex-col gap-5">
+            <div className="flex items-center gap-4 pb-4 border-b border-[#e2e8f0]">
+              <div className="size-12 rounded-xl bg-[#eef4ff] border border-[#c7dafc] text-[#1d56d8] font-bold text-base flex items-center justify-center shrink-0">
+                <UserCircle size={24} weight="fill" aria-hidden="true" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="font-bold text-[#0f2342] text-base truncate">{displayName}</h2>
+                <p className="text-xs text-[#64748b] truncate">
+                  {profile?.email || currentUser?.email}
+                </p>
+              </div>
             </div>
-            <div>
-              <h2 className="font-bold text-[#0f2342] text-lg">Budi Santoso</h2>
-              <p className="text-xs text-[#64748b] tabular-nums">
-                Member sejak Oktober 2025 · ID: MEM-0982
-              </p>
-            </div>
-          </div>
 
-          <div className="divide-y divide-[#e2e8f0] text-xs sm:text-sm">
-            <div className="flex justify-between gap-4 py-3">
-              <span className="text-[#64748b]">Nomor WhatsApp</span>
-              <span className="font-semibold text-[#0f2342] tabular-nums">0812-3456-7890</span>
-            </div>
-            <div className="flex justify-between gap-4 py-3">
-              <span className="text-[#64748b]">Alamat Utama</span>
-              <span className="font-semibold text-[#0f2342] text-right">
-                Jl. Soekarno Hatta No. 45
-              </span>
-            </div>
-            <div className="flex justify-between gap-4 py-3">
-              <span className="text-[#64748b]">Tingkatan Loyalitas</span>
-              <span className="font-semibold text-[#0f2342]">Member Gold</span>
-            </div>
-            <div className="flex justify-between gap-4 py-3">
-              <span className="text-[#64748b]">Total Poin</span>
-              <span className="font-bold text-[#2562eb] tabular-nums">1.250 Poin</span>
-            </div>
-          </div>
-
-          <div className="pt-4 border-t border-[#e2e8f0] flex flex-wrap items-center justify-between gap-3">
-            {currentUser ? (
-              <button
-                type="button"
-                disabled={isLoggingOut}
-                onClick={handleLogout}
-                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-[44px] px-4 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-semibold transition duration-150 ease-out cursor-pointer active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2562eb]/30 whitespace-nowrap disabled:opacity-60 disabled:cursor-not-allowed"
-              >
-                <SignOut size={16} weight="bold" aria-hidden="true" />
-                <span>{isLoggingOut ? 'Keluar...' : 'Keluar dari Akun'}</span>
-              </button>
+            {isLoadingProfile ? (
+              <div className="h-48 rounded-xl bg-[#f8fafc] animate-pulse" />
             ) : (
-              <button
-                type="button"
-                onClick={() => router.push('/login')}
-                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-[44px] px-4 rounded-lg bg-[#2562eb] hover:bg-[#1d4ed8] text-white text-xs font-semibold transition duration-150 ease-out cursor-pointer active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2562eb]/30 whitespace-nowrap"
+              <form
+                onSubmit={profileForm.handleSubmit(handleSaveProfile, onProfileInvalid)}
+                noValidate
+                className="space-y-4 text-xs"
               >
-                <SignIn size={16} weight="bold" aria-hidden="true" />
-                <span>Masuk / Ganti Akun</span>
-              </button>
+                <div>
+                  <label
+                    htmlFor="member-nama"
+                    className="block font-bold text-[#0f2342] mb-1.5"
+                  >
+                    Nama Lengkap
+                  </label>
+                  <input
+                    id="member-nama"
+                    type="text"
+                    disabled={isSavingProfile}
+                    aria-invalid={Boolean(profileErrors.nama_lengkap)}
+                    {...profileForm.register('nama_lengkap')}
+                    className={`w-full bg-[#f8fafc] focus:bg-white border rounded-lg px-3.5 py-2.5 text-sm text-[#0f2342] ${
+                      profileErrors.nama_lengkap
+                        ? 'border-red-400 focus:border-red-500'
+                        : 'border-[#cbd5e1] focus:border-[#1d56d8]'
+                    }`}
+                  />
+                  {profileErrors.nama_lengkap && (
+                    <p className="text-red-600 mt-1 font-medium">
+                      {profileErrors.nama_lengkap.message}
+                    </p>
+                  )}
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="member-telp"
+                    className="block font-bold text-[#0f2342] mb-1.5"
+                  >
+                    Nomor WhatsApp
+                  </label>
+                  <input
+                    id="member-telp"
+                    type="tel"
+                    disabled={isSavingProfile}
+                    aria-invalid={Boolean(profileErrors.no_telp)}
+                    {...profileForm.register('no_telp')}
+                    className={`w-full bg-[#f8fafc] focus:bg-white border rounded-lg px-3.5 py-2.5 text-sm text-[#0f2342] tabular-nums ${
+                      profileErrors.no_telp
+                        ? 'border-red-400 focus:border-red-500'
+                        : 'border-[#cbd5e1] focus:border-[#1d56d8]'
+                    }`}
+                  />
+                  {profileErrors.no_telp && (
+                    <p className="text-red-600 mt-1 font-medium">
+                      {profileErrors.no_telp.message}
+                    </p>
+                  )}
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="member-alamat"
+                    className="block font-bold text-[#0f2342] mb-1.5"
+                  >
+                    Alamat Utama Penjemputan
+                  </label>
+                  <textarea
+                    id="member-alamat"
+                    rows={3}
+                    disabled={isSavingProfile}
+                    aria-invalid={Boolean(profileErrors.alamat)}
+                    {...profileForm.register('alamat')}
+                    placeholder="Masukkan alamat lengkap Anda..."
+                    className={`w-full bg-[#f8fafc] focus:bg-white border rounded-lg px-3.5 py-2.5 text-sm text-[#0f2342] ${
+                      profileErrors.alamat
+                        ? 'border-red-400 focus:border-red-500'
+                        : 'border-[#cbd5e1] focus:border-[#1d56d8]'
+                    }`}
+                  />
+                  {profileErrors.alamat && (
+                    <p className="text-red-600 mt-1 font-medium">
+                      {profileErrors.alamat.message}
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-[#0f2342]">Koordinat Google Maps</span>
+                  <button
+                    type="button"
+                    disabled={isLocating || isSavingProfile}
+                    onClick={handleDetectLocation}
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1d56d8] bg-[#eef4ff] hover:bg-blue-100 border border-[#c7dafc] px-3 py-1.5 rounded-lg cursor-pointer active:scale-[0.98]"
+                  >
+                    {isLocating ? (
+                      <CircleNotch size={14} weight="bold" className="animate-spin" aria-hidden="true" />
+                    ) : (
+                      <Crosshair size={14} weight="bold" aria-hidden="true" />
+                    )}
+                    <span>Deteksi GPS</span>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label htmlFor="member-lat" className="block text-[#475569] mb-1">
+                      Latitude
+                    </label>
+                    <input
+                      id="member-lat"
+                      type="number"
+                      step="any"
+                      disabled={isSavingProfile}
+                      aria-invalid={Boolean(profileErrors.latitude)}
+                      {...profileForm.register('latitude', { valueAsNumber: true })}
+                      className={`w-full bg-[#f8fafc] focus:bg-white border rounded-lg px-3 py-2 font-mono text-xs text-[#0f2342] tabular-nums ${
+                        profileErrors.latitude
+                          ? 'border-red-400 focus:border-red-500'
+                          : 'border-[#cbd5e1] focus:border-[#1d56d8]'
+                      }`}
+                    />
+                    {profileErrors.latitude && (
+                      <p className="text-red-600 mt-1 font-medium">
+                        {profileErrors.latitude.message}
+                      </p>
+                    )}
+                  </div>
+                  <div>
+                    <label htmlFor="member-lng" className="block text-[#475569] mb-1">
+                      Longitude
+                    </label>
+                    <input
+                      id="member-lng"
+                      type="number"
+                      step="any"
+                      disabled={isSavingProfile}
+                      aria-invalid={Boolean(profileErrors.longitude)}
+                      {...profileForm.register('longitude', { valueAsNumber: true })}
+                      className={`w-full bg-[#f8fafc] focus:bg-white border rounded-lg px-3 py-2 font-mono text-xs text-[#0f2342] tabular-nums ${
+                        profileErrors.longitude
+                          ? 'border-red-400 focus:border-red-500'
+                          : 'border-[#cbd5e1] focus:border-[#1d56d8]'
+                      }`}
+                    />
+                    {profileErrors.longitude && (
+                      <p className="text-red-600 mt-1 font-medium">
+                        {profileErrors.longitude.message}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                <div className="pt-2 flex flex-wrap items-center justify-between gap-3">
+                  <button
+                    type="submit"
+                    disabled={isSavingProfile}
+                    className="inline-flex items-center justify-center gap-2 bg-[#1d56d8] hover:bg-[#1646b8] text-white font-semibold text-xs h-10 px-5 rounded-lg cursor-pointer active:scale-[0.98] disabled:opacity-60"
+                  >
+                    {isSavingProfile ? (
+                      <>
+                        <CircleNotch size={16} weight="bold" className="animate-spin" aria-hidden="true" />
+                        <span>Menyimpan...</span>
+                      </>
+                    ) : (
+                      <span>Simpan Profil & Alamat</span>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={isLoggingOut}
+                    onClick={handleLogout}
+                    className="inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-semibold cursor-pointer active:scale-[0.98] disabled:opacity-60"
+                  >
+                    <SignOut size={16} weight="bold" aria-hidden="true" />
+                    <span>{isLoggingOut ? 'Keluar...' : 'Keluar Akun'}</span>
+                  </button>
+                </div>
+              </form>
             )}
+          </div>
+
+          <div className="bg-white border border-[#dce5f0] rounded-2xl overflow-hidden shadow-[var(--shadow-card)]">
+            <div className="bg-[#f8fafc] px-4 py-3 border-b border-[#e2e8f0] flex items-center justify-between text-xs font-bold text-[#0f2342]">
+              <span className="inline-flex items-center gap-1.5">
+                <MapPin size={16} weight="fill" className="text-[#1d56d8]" aria-hidden="true" />
+                <span>Lokasi Alamat Utama</span>
+              </span>
+              <a
+                href={buildGoogleMapsDirectionsUrl(watchedLat, watchedLng, watchedAlamat)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-[#1d56d8] hover:underline inline-flex items-center gap-1"
+              >
+                <span>Buka Google Maps</span>
+                <ArrowUpRight size={14} weight="bold" aria-hidden="true" />
+              </a>
+            </div>
+            <div className="h-72 bg-slate-100">
+              <iframe
+                title="Peta Alamat Member"
+                src={buildGoogleMapsEmbedUrl(watchedLat, watchedLng, watchedAlamat)}
+                className="w-full h-full border-0"
+                loading="lazy"
+                referrerPolicy="no-referrer-when-downgrade"
+              />
+            </div>
           </div>
         </div>
       )}

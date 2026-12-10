@@ -10,121 +10,145 @@ import {
   SignIn,
   Clock,
   Phone,
+  UserPlus,
+  Sparkle,
 } from '@phosphor-icons/react';
 import { useApp } from '@/context/AppContext';
 import BrandMark from '@/components/ui/BrandMark';
 import SidebarAuthFooter from '@/components/navigation/SidebarAuthFooter';
+import { getRouteForRole } from '@/lib/auth';
+import {
+  ICON_SIZE,
+  SIDEBAR_ASIDE_CLASS,
+  SIDEBAR_NAV_ITEM_ACTIVE,
+  SIDEBAR_NAV_ITEM_BASE,
+  SIDEBAR_NAV_ITEM_INACTIVE,
+} from '@/lib/ui';
 
 export default function GuestSidebar() {
-  const { guestStep, setGuestStep, currentUser } = useApp();
+  const { guestView, setGuestView, currentUser } = useApp();
 
-  const isBeranda = guestStep <= 3;
-  const isPesanan = guestStep >= 4 && guestStep <= 12;
-  const isLacak = guestStep >= 13;
+  const isBeranda = guestView === 'BERANDA';
+  const isPesan =
+    guestView === 'PILIH_LAYANAN' ||
+    guestView === 'PESAN' ||
+    guestView === 'ALAMAT' ||
+    guestView === 'KONFIRMASI' ||
+    guestView === 'HASIL';
+  const isLacak = guestView === 'LACAK';
 
   return (
-    <aside className="fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-[#e2e8f0] shadow-[0_-4px_16px_rgba(15,35,66,0.06)] px-2 pt-1.5 pb-[calc(0.5rem+env(safe-area-inset-bottom))] md:sticky md:top-0 md:bottom-auto md:left-auto md:right-auto md:z-20 md:bg-white md:backdrop-blur-none md:border-t-0 md:border-r md:shadow-none flex flex-col gap-4 w-full md:w-60 md:h-[100dvh] md:overflow-y-auto shrink-0 md:p-4 md:pt-6 select-none">
-      <div className="hidden md:block pb-3 border-b border-[#e2e8f0]">
-        <Link
-          href="/dashboard"
-          className="group flex items-center gap-2.5 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2562eb]/30"
+    <aside className={SIDEBAR_ASIDE_CLASS}>
+      <div className="hidden md:block pb-3.5 border-b border-[#e2e8f0]">
+        <button
+          type="button"
+          onClick={() => setGuestView('BERANDA')}
+          className="group flex items-center gap-2.5 rounded-lg text-left cursor-pointer w-full"
         >
           <BrandMark />
           <div className="min-w-0">
-            <p className="text-sm font-bold text-[#0f2342] tracking-tight group-hover:text-[#2562eb] transition-colors">
+            <p className="text-sm font-bold text-[#0f2342] tracking-tight group-hover:text-[#1d56d8] transition-colors">
               Iqbal Laundry
             </p>
-            <p className="text-[11px] text-[#64748b] leading-snug">
+            <p className="text-[11px] font-medium text-[#64748b] leading-snug">
               Portal Pelanggan
             </p>
           </div>
-        </Link>
+        </button>
       </div>
 
       <nav
         aria-label="Navigasi pelanggan"
-        className="grid grid-cols-4 md:flex md:flex-col gap-1 md:gap-2"
+        className="grid grid-cols-4 md:flex md:flex-col gap-1 md:gap-1.5"
       >
-        {/* Tab Beranda */}
         <button
           type="button"
-          onClick={() => setGuestStep(1)}
+          onClick={() => setGuestView('BERANDA')}
           aria-current={isBeranda ? 'page' : undefined}
-          className={`relative flex flex-col md:flex-row items-center justify-center md:justify-start gap-1 md:gap-2.5 min-h-[44px] py-1.5 px-2 md:h-11 md:py-0 md:px-3.5 rounded-lg text-[11px] md:text-sm font-medium leading-tight transition duration-150 ease-out text-center md:text-left whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2562eb]/30 active:scale-[0.98] ${
-            isBeranda
-              ? 'bg-[#eff6ff] text-[#2562eb] font-semibold'
-              : 'text-[#64748b] hover:bg-[#f8fafc] hover:text-[#0f2342]'
+          className={`${SIDEBAR_NAV_ITEM_BASE} ${
+            isBeranda ? SIDEBAR_NAV_ITEM_ACTIVE : SIDEBAR_NAV_ITEM_INACTIVE
           }`}
         >
-          <House size={18} weight={isBeranda ? 'fill' : 'regular'} className="shrink-0" aria-hidden="true" />
+          <House size={ICON_SIZE.md} weight={isBeranda ? 'fill' : 'regular'} className="shrink-0" aria-hidden="true" />
           <span>Beranda</span>
-          {isBeranda && (
-            <span className="ml-auto size-1.5 rounded-full bg-[#2562eb] shrink-0 hidden md:inline-block" aria-hidden="true" />
-          )}
         </button>
 
-        {/* Tab Pesanan */}
         <button
           type="button"
-          onClick={() => setGuestStep(4)}
-          aria-current={isPesanan ? 'page' : undefined}
-          className={`relative flex flex-col md:flex-row items-center justify-center md:justify-start gap-1 md:gap-2.5 min-h-[44px] py-1.5 px-2 md:h-11 md:py-0 md:px-3.5 rounded-lg text-[11px] md:text-sm font-medium leading-tight transition duration-150 ease-out text-center md:text-left whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2562eb]/30 active:scale-[0.98] ${
-            isPesanan
-              ? 'bg-[#eff6ff] text-[#2562eb] font-semibold'
-              : 'text-[#64748b] hover:bg-[#f8fafc] hover:text-[#0f2342]'
+          onClick={() => {
+            if (!isPesan) {
+              setGuestView('PILIH_LAYANAN');
+            }
+          }}
+          aria-current={isPesan ? 'page' : undefined}
+          className={`${SIDEBAR_NAV_ITEM_BASE} ${
+            isPesan ? SIDEBAR_NAV_ITEM_ACTIVE : SIDEBAR_NAV_ITEM_INACTIVE
           }`}
         >
-          <Basket size={18} weight={isPesanan ? 'fill' : 'regular'} className="shrink-0" aria-hidden="true" />
-          <span>Pesanan</span>
-          {isPesanan && (
-            <span className="ml-auto size-1.5 rounded-full bg-[#2562eb] shrink-0 hidden md:inline-block" aria-hidden="true" />
-          )}
+          <Basket size={ICON_SIZE.md} weight={isPesan ? 'fill' : 'regular'} className="shrink-0" aria-hidden="true" />
+          <span>Pesan</span>
         </button>
 
-        {/* Tab Lacak */}
         <button
           type="button"
-          onClick={() => setGuestStep(14)}
+          onClick={() => setGuestView('LACAK')}
           aria-current={isLacak ? 'page' : undefined}
-          className={`relative flex flex-col md:flex-row items-center justify-center md:justify-start gap-1 md:gap-2.5 min-h-[44px] py-1.5 px-2 md:h-11 md:py-0 md:px-3.5 rounded-lg text-[11px] md:text-sm font-medium leading-tight transition duration-150 ease-out text-center md:text-left whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2562eb]/30 active:scale-[0.98] ${
-            isLacak
-              ? 'bg-[#eff6ff] text-[#2562eb] font-semibold'
-              : 'text-[#64748b] hover:bg-[#f8fafc] hover:text-[#0f2342]'
+          className={`${SIDEBAR_NAV_ITEM_BASE} ${
+            isLacak ? SIDEBAR_NAV_ITEM_ACTIVE : SIDEBAR_NAV_ITEM_INACTIVE
           }`}
         >
-          <MagnifyingGlass size={18} weight={isLacak ? 'bold' : 'regular'} className="shrink-0" aria-hidden="true" />
+          <MagnifyingGlass size={ICON_SIZE.md} weight={isLacak ? 'bold' : 'regular'} className="shrink-0" aria-hidden="true" />
           <span>Lacak</span>
-          {isLacak && (
-            <span className="ml-auto size-1.5 rounded-full bg-[#2562eb] shrink-0 hidden md:inline-block" aria-hidden="true" />
-          )}
         </button>
 
-        {/* Mobile-only direct Login tab */}
         <Link
-          href="/login"
-          className="md:hidden relative flex flex-col items-center justify-center gap-1 min-h-[44px] py-1.5 px-2 rounded-lg text-[11px] font-medium leading-tight transition duration-150 ease-out text-center whitespace-nowrap text-[#64748b] hover:bg-[#f8fafc] hover:text-[#0f2342] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2562eb]/30 active:scale-[0.98]"
+          href={currentUser ? getRouteForRole(currentUser.role) : '/login'}
+          className="md:hidden relative flex flex-col items-center justify-center gap-1 min-h-[44px] py-1.5 px-2 rounded-lg text-[11px] font-medium leading-tight transition duration-150 ease-out text-center whitespace-nowrap text-[#64748b] hover:bg-[#f8fafc] hover:text-[#0f2342] active:scale-[0.98]"
         >
           {currentUser ? (
-            <User size={18} weight="regular" className="shrink-0" aria-hidden="true" />
+            <User size={ICON_SIZE.md} weight="regular" className="shrink-0" aria-hidden="true" />
           ) : (
-            <SignIn size={18} weight="bold" className="shrink-0 text-[#2562eb]" aria-hidden="true" />
+            <SignIn size={ICON_SIZE.md} weight="regular" className="shrink-0 text-[#1d56d8]" aria-hidden="true" />
           )}
-          <span>{currentUser ? 'Akun' : 'Masuk'}</span>
+          <span>{currentUser ? 'Portal' : 'Masuk'}</span>
         </Link>
       </nav>
 
-      {/* Bottom desktop cards + login/account anchor */}
       <div className="hidden md:flex md:flex-col gap-3 mt-auto">
-        <div className="bg-[#f8fafc] border border-[#e2e8f0] rounded-xl p-4 text-xs text-[#475569]">
-          <p className="font-semibold text-[#0f2342] mb-1.5 flex items-center gap-1.5">
-            <Clock size={14} weight="bold" className="text-[#2562eb] shrink-0" aria-hidden="true" />
+        {currentUser ? (
+          <Link
+            href={getRouteForRole(currentUser.role)}
+            className="w-full bg-[#eef4ff] hover:bg-blue-100 border border-[#c7dafc] text-[#1d56d8] font-semibold text-xs h-10 px-3.5 rounded-lg inline-flex items-center justify-center gap-2 transition duration-150 ease-out active:scale-[0.98]"
+          >
+            <Sparkle size={ICON_SIZE.sm} weight="bold" aria-hidden="true" />
+            <span>
+              Buka Portal{' '}
+              {currentUser.role === 'user'
+                ? 'Member'
+                : currentUser.role === 'admin'
+                ? 'Admin'
+                : 'Kurir'}
+            </span>
+          </Link>
+        ) : (
+          <Link
+            href="/login?mode=register"
+            className="w-full bg-[#eef4ff] hover:bg-blue-100 border border-[#c7dafc] text-[#1d56d8] font-semibold text-xs h-10 px-3.5 rounded-lg inline-flex items-center justify-center gap-1.5 transition duration-150 ease-out active:scale-[0.98]"
+          >
+            <UserPlus size={ICON_SIZE.sm} weight="bold" aria-hidden="true" />
+            <span>Daftar Membership</span>
+          </Link>
+        )}
+
+        <div className="bg-[#f8fafc] border border-[#e2e8f0] rounded-xl p-3.5 text-xs text-[#475569] space-y-1.5">
+          <p className="font-bold text-[#0f2342] flex items-center gap-1.5">
+            <Clock size={ICON_SIZE.xs} weight="bold" className="text-[#1d56d8] shrink-0" aria-hidden="true" />
             <span>Jam Operasional</span>
           </p>
-          <p>Senin - Minggu</p>
-          <p className="text-[#2562eb] font-semibold mt-0.5 tabular-nums">08.00 - 21.00 WIB</p>
-          <p className="mt-2 pt-2 border-t border-[#e2e8f0] text-[11px] text-[#64748b] flex items-center gap-1.5 tabular-nums">
-            <Phone size={13} weight="regular" className="shrink-0" aria-hidden="true" />
-            <span>0812-3456-7890</span>
+          <p>Senin - Minggu · <span className="text-[#1d56d8] font-semibold tabular-nums">08.00 - 21.00</span></p>
+          <p className="pt-2 border-t border-[#e2e8f0] text-[11px] text-[#64748b] flex items-center gap-1.5 tabular-nums">
+            <Phone size={ICON_SIZE.xs} weight="bold" className="shrink-0" aria-hidden="true" />
+            <span>0811-1111-1111</span>
           </p>
         </div>
 

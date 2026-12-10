@@ -8,8 +8,8 @@ export default function manifest(): MetadataRoute.Manifest {
       'Aplikasi pemesanan, pelacakan status cucian, kurir operasional, dan manajemen laundry terpadu.',
     start_url: '/',
     display: 'standalone',
-    background_color: '#f5f8fc',
-    theme_color: '#2562eb',
+    background_color: '#f6f8fb',
+    theme_color: '#1d56d8',
     icons: [
       {
         src: '/icon.svg',

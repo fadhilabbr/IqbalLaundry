@@ -1,313 +1,540 @@
 'use client';
 
-import React, { useState } from 'react';
-import { useRouter } from 'next/navigation';
-import { useForm } from 'react-hook-form';
-import { zodResolver } from '@hookform/resolvers/zod';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  CheckCircle,
-  Phone,
-  MapTrifold,
-  MapPin,
-  NavigationArrow,
-  Check,
-  ArrowRight,
+  ArrowCounterClockwise,
   ArrowLeft,
+  ArrowRight,
+  ArrowUpRight,
   CalendarCheck,
-  Scales,
-  SignIn,
+  Camera,
+  Check,
+  CheckCircle,
+  CircleNotch,
+  MapTrifold,
+  NavigationArrow,
+  Phone,
   SignOut,
+  Truck,
+  UploadSimple,
+  WarningCircle,
+  WhatsappLogo,
 } from '@phosphor-icons/react';
 import { useApp } from '@/context/AppContext';
-import { courierConfirmSchema, CourierConfirmFormValues } from '@/lib/validations';
-import { CourierTask } from '@/types';
+import { ApiError } from '@/lib/api/client';
+import {
+  getKurirTugasHariIni,
+  updateKurirPesananStatus,
+  updateKurirStatusAktif,
+} from '@/lib/api/kurir.api';
+import {
+  buildGoogleMapsDirectionsUrl,
+  buildGoogleMapsEmbedUrl,
+  buildWhatsAppUrl,
+  formatDateTimeID,
+  formatRupiah,
+  formatShortId,
+  formatTimeID,
+} from '@/lib/format';
+import { getOrderStatusMeta } from '@/lib/status';
+import { OUTLET_INFO } from '@/lib/outlet';
+import { validateBuktiFoto } from '@/lib/validations';
+import { KurirNextStatus, TugasKurir } from '@/types';
 
 type ScheduleFilter = 'ALL' | 'ACTIVE' | 'COMPLETED';
 
-function TaskTypeBadge({ type }: { type: CourierTask['type'] }) {
+function TaskTypeBadge({ type }: { type: TugasKurir['jenis_tugas'] }) {
   return (
     <span
-      className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold whitespace-nowrap ${
-        type === 'Pickup'
-          ? 'bg-blue-50 text-[#2562eb] border border-blue-200'
-          : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+      className={`inline-flex items-center px-2.5 py-0.5 rounded-lg text-[11px] font-bold whitespace-nowrap ${
+        type === 'penjemputan'
+          ? 'bg-[#eef4ff] text-[#1d56d8] border border-[#c7dafc]'
+          : 'bg-emerald-50 text-emerald-800 border border-emerald-200'
       }`}
     >
-      {type}
+      {type === 'penjemputan' ? 'Penjemputan' : 'Pengantaran'}
     </span>
   );
 }
 
+function isTaskDone(task: TugasKurir): boolean {
+  if (task.status_pesanan === 'selesai') return true;
+  if (task.jenis_tugas === 'penjemputan' && task.status_pesanan !== 'menunggu_penjemputan') {
+    return true;
+  }
+  return false;
+}
+
+function getNextKurirTransition(task: TugasKurir): {
+  nextStatus: KurirNextStatus;
+  label: string;
+  requiresPhoto: boolean;
+} | null {
+  switch (task.status_pesanan) {
+    case 'menunggu_penjemputan':
+      return {
+        nextStatus: 'dijemput',
+        label: 'Konfirmasi Dijemput (Upload Foto)',
+        requiresPhoto: true,
+      };
+    case 'siap_diantar':
+      return {
+        nextStatus: 'sedang_diantar',
+        label: 'Mulai Pengantaran (Sedang Diantar)',
+        requiresPhoto: false,
+      };
+    case 'sedang_diantar':
+      return {
+        nextStatus: 'selesai',
+        label: 'Konfirmasi Pesanan Selesai (Upload Foto)',
+        requiresPhoto: true,
+      };
+    default:
+      return null;
+  }
+}
+
 export default function KurirPortal() {
-  const router = useRouter();
   const {
     kurirTab,
     setKurirTab,
-    courierTasks,
-    activeTaskId,
-    setActiveTaskId,
-    updateTaskStatus,
-    updateOrderStatus,
+    kurirIsActive,
+    setKurirIsActive,
     currentUser,
+    isLoggingOut,
     logout,
     showToast,
   } = useApp();
 
-  const activeTask = courierTasks.find((t) => t.id === activeTaskId) || courierTasks[0];
-  const [lastConfirmedWeight, setLastConfirmedWeight] = useState<number>(activeTask?.weight || 4);
-  const [isDoneView, setIsDoneView] = useState<boolean>(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [tasks, setTasks] = useState<TugasKurir[]>([]);
+  const [selectedTaskId, setSelectedTaskId] = useState<string>('');
+  const [isLoadingTasks, setIsLoadingTasks] = useState<boolean>(true);
+  const [tasksError, setTasksError] = useState<string | null>(null);
   const [scheduleFilter, setScheduleFilter] = useState<ScheduleFilter>('ALL');
-  const [isLoggingOut, setIsLoggingOut] = useState<boolean>(false);
 
-  const handleLogout = async () => {
-    if (isLoggingOut) return;
-    setIsLoggingOut(true);
+  const [isTogglingActive, setIsTogglingActive] = useState<boolean>(false);
+
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [fileError, setFileError] = useState<string | null>(null);
+  const [catatan, setCatatan] = useState<string>('');
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [isSubmittingStatus, setIsSubmittingStatus] = useState<boolean>(false);
+  const [lastCompletedOrderId, setLastCompletedOrderId] = useState<string | null>(null);
+  const [lastUpdatedStatus, setLastUpdatedStatus] = useState<KurirNextStatus | null>(null);
+
+  const fetchTasks = useCallback(async () => {
+    setIsLoadingTasks(true);
+    setTasksError(null);
     try {
-      await logout();
-      router.push('/login');
-      router.refresh();
+      const res = await getKurirTugasHariIni();
+      const list = Array.isArray(res.data) ? res.data : [];
+      setTasks(list);
+      setSelectedTaskId((prev) => {
+        if (prev && list.some((t) => t.id_pesanan === prev)) return prev;
+        return list[0]?.id_pesanan || '';
+      });
+    } catch (err) {
+      const msg =
+        err instanceof ApiError ? err.message : 'Gagal memuat daftar tugas kurir.';
+      setTasksError(msg);
     } finally {
-      setIsLoggingOut(false);
+      setIsLoadingTasks(false);
     }
-  };
+  }, []);
 
-  const confirmForm = useForm<CourierConfirmFormValues>({
-    resolver: zodResolver(courierConfirmSchema),
-    defaultValues: {
-      actualWeight: activeTask?.weight || 4,
-      confirmedNotes: 'Pakaian telah ditimbang dan dimasukkan ke kantong laundry.',
-    },
-  });
-
-  const handleSelectTask = (task: CourierTask, targetTab: 'TUGAS' | 'RUTE' = 'TUGAS') => {
-    setActiveTaskId(task.id);
-    setLastConfirmedWeight(task.weight);
-    confirmForm.reset({
-      actualWeight: task.weight,
-      confirmedNotes: 'Pakaian telah ditimbang dan dimasukkan ke kantong laundry.',
+  useEffect(() => {
+    let cancelled = false;
+    Promise.resolve().then(() => {
+      if (cancelled) return;
+      void fetchTasks();
     });
-    setKurirTab(targetTab);
-    setIsDoneView(false);
-  };
+    return () => {
+      cancelled = true;
+    };
+  }, [fetchTasks]);
 
-  const handleConfirmTask = (data: CourierConfirmFormValues) => {
-    if (!activeTask) return;
-    setLastConfirmedWeight(data.actualWeight);
-    updateTaskStatus(activeTask.id, 'COMPLETED', data.actualWeight);
-    if (activeTask.type === 'Pickup') {
-      updateOrderStatus(activeTask.orderId, 'DITERIMA');
-    } else {
-      updateOrderStatus(activeTask.orderId, 'SELESAI');
+  useEffect(() => {
+    return () => {
+      if (previewUrl) {
+        URL.revokeObjectURL(previewUrl);
+      }
+    };
+  }, [previewUrl]);
+
+  useEffect(() => {
+    if (kurirTab === 'TUGAS') return;
+    let cancelled = false;
+    Promise.resolve().then(() => {
+      if (cancelled) return;
+      setLastCompletedOrderId(null);
+      setLastUpdatedStatus(null);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [kurirTab]);
+
+  const activeTask = tasks.find((t) => t.id_pesanan === selectedTaskId) || tasks[0] || null;
+  const activeTransition = activeTask ? getNextKurirTransition(activeTask) : null;
+
+  const resetProofForm = () => {
+    setSelectedFile(null);
+    setPreviewUrl(null);
+    setFileError(null);
+    setCatatan('');
+    setSubmitError(null);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
     }
-    showToast(`Tugas ${activeTask.orderId} berhasil dikonfirmasi (${data.actualWeight} kg).`, 'success');
-    setIsDoneView(true);
   };
 
-  const totalCount = courierTasks.length;
-  const activeCount = courierTasks.filter((t) => t.status !== 'COMPLETED').length;
-  const completedCount = courierTasks.filter((t) => t.status === 'COMPLETED').length;
+  const handleSelectTask = (task: TugasKurir, targetTab: 'TUGAS' | 'RUTE' = 'TUGAS') => {
+    setSelectedTaskId(task.id_pesanan);
+    setLastCompletedOrderId(null);
+    setLastUpdatedStatus(null);
+    resetProofForm();
+    setKurirTab(targetTab);
+  };
 
-  const filteredTasks = courierTasks.filter((t) => {
-    if (scheduleFilter === 'ACTIVE') return t.status !== 'COMPLETED';
-    if (scheduleFilter === 'COMPLETED') return t.status === 'COMPLETED';
+  const handleToggleActiveStatus = async () => {
+    if (isTogglingActive) return;
+    const nextValue = !kurirIsActive;
+    setIsTogglingActive(true);
+    try {
+      const res = await updateKurirStatusAktif(nextValue);
+      setKurirIsActive(nextValue);
+      showToast(
+        res.message || (nextValue ? 'Kurir sekarang aktif bekerja.' : 'Kurir sedang nonaktif.'),
+        'success'
+      );
+    } catch (err) {
+      const msg =
+        err instanceof ApiError ? err.message : 'Gagal mengubah status aktif kurir.';
+      showToast(msg, 'error');
+    } finally {
+      setIsTogglingActive(false);
+    }
+  };
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0] || null;
+    setFileError(null);
+    setSubmitError(null);
+    if (!file) {
+      setSelectedFile(null);
+      setPreviewUrl(null);
+      return;
+    }
+    const errMsg = validateBuktiFoto(file);
+    if (errMsg) {
+      setFileError(errMsg);
+      setSelectedFile(null);
+      setPreviewUrl(null);
+      return;
+    }
+    setSelectedFile(file);
+    setPreviewUrl(URL.createObjectURL(file));
+  };
+
+  const handleSubmitStatusUpdate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeTask || !activeTransition || isSubmittingStatus) return;
+
+    setSubmitError(null);
+    setFileError(null);
+
+    if (activeTransition.requiresPhoto && !selectedFile) {
+      const msg = 'Foto bukti serah-terima wajib dilampirkan untuk status ini.';
+      setFileError(msg);
+      showToast(msg, 'error');
+      return;
+    }
+
+    if (catatan.trim().length > 500) {
+      setSubmitError('Catatan maksimal 500 karakter.');
+      return;
+    }
+
+    setIsSubmittingStatus(true);
+    try {
+      const res = await updateKurirPesananStatus(activeTask.id_pesanan, {
+        status_pesanan: activeTransition.nextStatus,
+        catatan: catatan.trim() || undefined,
+        foto: selectedFile,
+      });
+
+      showToast(
+        res.message ||
+          `Status pesanan berhasil diperbarui menjadi ${getOrderStatusMeta(
+            activeTransition.nextStatus
+          ).label}.`,
+        'success'
+      );
+      setLastCompletedOrderId(activeTask.id_pesanan);
+      setLastUpdatedStatus(activeTransition.nextStatus);
+      resetProofForm();
+      await fetchTasks();
+    } catch (err) {
+      const msg =
+        err instanceof ApiError
+          ? err.message
+          : 'Gagal memperbarui status pesanan kurir.';
+      setSubmitError(msg);
+      showToast(msg, 'error');
+    } finally {
+      setIsSubmittingStatus(false);
+    }
+  };
+
+  const handleLogout = () => {
+    if (isLoggingOut) return;
+    void logout();
+  };
+
+  const totalCount = tasks.length;
+  const completedCount = tasks.filter(isTaskDone).length;
+  const activeCount = totalCount - completedCount;
+
+  const filteredTasks = tasks.filter((t) => {
+    const done = isTaskDone(t);
+    if (scheduleFilter === 'ACTIVE') return !done;
+    if (scheduleFilter === 'COMPLETED') return done;
     return true;
   });
 
+  const isDoneView =
+    kurirTab === 'TUGAS' && Boolean(lastCompletedOrderId && lastUpdatedStatus);
+  const activeWaUrl = activeTask ? buildWhatsAppUrl(activeTask.no_telp) : null;
+  const kurirDisplayName =
+    currentUser?.nama_lengkap || currentUser?.email || 'Kurir Operasional';
+
   return (
-    <div className="flex-1 flex flex-col bg-[#f5f8fc] min-h-full p-4 sm:p-6 lg:p-8">
-      {/* Page Header */}
-      <header className="flex flex-col gap-1 mb-6">
-        <h1 className="text-2xl sm:text-[28px] font-bold tracking-tight text-[#0f2342] leading-tight">
-          {isDoneView
-            ? 'Tugas Selesai Dikonfirmasi'
-            : kurirTab === 'JADWAL'
-            ? 'Jadwal Pickup & Delivery'
-            : kurirTab === 'TUGAS'
-            ? `Detail Tugas ${activeTask?.orderId ?? ''}`
-            : kurirTab === 'RUTE'
-            ? 'Rute Pengantaran'
-            : 'Profil Kurir'}
-        </h1>
-        <p className="text-sm text-[#475569] tabular-nums">
-          {isDoneView
-            ? 'Ringkasan penimbangan dan pembaruan status order.'
-            : kurirTab === 'JADWAL'
-            ? '24 Nov · Prioritas penjemputan dan pengantaran area Bandung Kota'
-            : kurirTab === 'TUGAS'
-            ? `${activeTask?.type ?? ''} · Pelanggan ${activeTask?.customerName ?? ''}`
-            : kurirTab === 'RUTE'
-            ? 'Urutan pemberhentian dan estimasi waktu tempuh pelanggan'
-            : 'Informasi armada dan profil operasional lapangan'}
-        </p>
-      </header>
+    <div className="flex-1 flex flex-col min-h-full p-4 sm:p-6 lg:p-8 gap-6">
+      <header className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex flex-col gap-1">
+          <h1 className="text-2xl sm:text-[28px] font-extrabold tracking-tight text-[#0f2342] leading-tight">
+            {isDoneView
+              ? 'Status Tugas Diperbarui'
+              : kurirTab === 'JADWAL'
+              ? 'Jadwal Antar-Jemput Hari Ini'
+              : kurirTab === 'TUGAS'
+              ? 'Detail & Konfirmasi Tugas'
+              : kurirTab === 'RUTE'
+              ? 'Navigasi Rute Kurir'
+              : 'Profil & Status Siaga'}
+          </h1>
+          <p className="text-sm text-[#475569]">
+            {isDoneView
+              ? 'Pembaruan status dan bukti serah terima telah tercatat di server.'
+              : kurirTab === 'JADWAL'
+              ? 'Ketuk tugas untuk melihat detail pelanggan, peta rute, dan unggah bukti.'
+              : kurirTab === 'TUGAS'
+              ? activeTask
+                ? `${activeTask.jenis_tugas === 'penjemputan' ? 'Penjemputan' : 'Pengantaran'} · ${
+                    activeTask.nama_pelanggan
+                  }`
+                : 'Pilih tugas dari daftar jadwal.'
+              : kurirTab === 'RUTE'
+              ? 'Peta Google Maps dan urutan titik pemberhentian kurir.'
+              : 'Atur status ketersediaan Anda untuk penugasan oleh Admin.'}
+          </p>
+        </div>
 
-      {/* =========================================================================
-          SCREEN 26: TUGAS SELESAI
-      ========================================================================== */}
-      {isDoneView && activeTask && (
-        <div className="bg-white border border-[#dce5f0] rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col gap-5 max-w-xl">
-          <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-4 sm:p-5 text-center space-y-1.5">
-            <CheckCircle size={36} weight="fill" className="text-emerald-600 mx-auto" aria-hidden="true" />
-            <h2 className="text-lg font-bold text-emerald-900">Tugas Selesai</h2>
-            <p className="text-xs text-emerald-800 leading-relaxed">
-              Order <span className="font-bold tabular-nums">{activeTask.orderId}</span> berhasil
-              diperbarui menjadi{' '}
-              <strong>
-                {activeTask.type === 'Pickup' ? 'Diterima di Laundry' : 'Selesai Diantar'}
-              </strong>
-              .
-            </p>
-          </div>
-
-          <div className="border border-[#e2e8f0] rounded-xl p-4 bg-[#f8fafc] text-xs sm:text-sm space-y-2.5">
-            <div className="flex justify-between gap-4">
-              <span className="text-[#64748b]">Nomor Order</span>
-              <span className="font-bold text-[#0f2342] tabular-nums">{activeTask.orderId}</span>
-            </div>
-            <div className="flex justify-between gap-4">
-              <span className="text-[#64748b]">Pelanggan</span>
-              <span className="font-semibold text-[#0f2342]">{activeTask.customerName}</span>
-            </div>
-            <div className="flex justify-between gap-4">
-              <span className="text-[#64748b]">Berat Ditimbang</span>
-              <span className="font-bold text-[#2562eb] tabular-nums">{lastConfirmedWeight} kg</span>
-            </div>
-            <div className="flex justify-between gap-4">
-              <span className="text-[#64748b]">Waktu Konfirmasi</span>
-              <span className="text-[#0f2342] tabular-nums">Hari ini, 11:20 WIB</span>
-            </div>
-          </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {kurirTab !== 'PROFIL' && (
+            <button
+              type="button"
+              disabled={isTogglingActive}
+              onClick={() => void handleToggleActiveStatus()}
+              className={`inline-flex items-center gap-2 h-10 px-3.5 rounded-lg text-xs font-bold border transition duration-150 ease-out cursor-pointer active:scale-[0.98] disabled:opacity-60 ${
+                kurirIsActive
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-900 hover:bg-emerald-100'
+                  : 'bg-slate-100 border-slate-300 text-slate-700 hover:bg-slate-200'
+              }`}
+            >
+              <span
+                className={`size-2.5 rounded-full ${
+                  kurirIsActive ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'
+                }`}
+                aria-hidden="true"
+              />
+              <span>
+                {isTogglingActive
+                  ? 'Menyimpan...'
+                  : kurirIsActive
+                  ? 'Siaga: Aktif'
+                  : 'Siaga: Nonaktif'}
+              </span>
+            </button>
+          )}
 
           <button
             type="button"
-            onClick={() => {
-              setIsDoneView(false);
-              setScheduleFilter('ACTIVE');
-              setKurirTab('JADWAL');
-            }}
-            className="w-full inline-flex items-center justify-center gap-2 bg-[#2562eb] hover:bg-[#1d4ed8] text-white font-semibold text-sm h-11 rounded-lg transition duration-150 ease-out shadow-sm cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2562eb]/30 active:scale-[0.98] whitespace-nowrap"
+            disabled={isLoadingTasks}
+            onClick={() => void fetchTasks()}
+            className="inline-flex items-center gap-1.5 bg-white border border-[#e2e8f0] hover:border-[#cbd5e1] hover:bg-[#f8fafc] text-xs font-semibold text-[#475569] hover:text-[#0f2342] h-10 px-3.5 rounded-lg cursor-pointer active:scale-[0.98] disabled:opacity-60"
           >
-            <ArrowLeft size={15} weight="bold" aria-hidden="true" />
-            <span>Kembali ke Jadwal Aktif</span>
+            <ArrowCounterClockwise size={14} weight="bold" aria-hidden="true" />
+            <span>Refresh</span>
+          </button>
+        </div>
+      </header>
+
+      {tasksError && (
+        <div
+          role="alert"
+          className="bg-red-50 border border-red-200 text-red-900 rounded-xl p-3.5 text-xs font-semibold flex items-center justify-between gap-3"
+        >
+          <div className="flex items-center gap-2.5">
+            <WarningCircle size={18} weight="fill" className="text-red-600 shrink-0" aria-hidden="true" />
+            <span>{tasksError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void fetchTasks()}
+            className="px-3 py-1.5 bg-white border border-red-200 rounded-lg font-semibold text-red-800 cursor-pointer shrink-0"
+          >
+            Coba Lagi
           </button>
         </div>
       )}
 
       {/* =========================================================================
-          SCREEN 22: JADWAL KURIR
+          CONFIRMATION SUCCESS SCREEN
       ========================================================================== */}
-      {!isDoneView && kurirTab === 'JADWAL' && (
-        <div className="bg-white border border-[#dce5f0] rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col gap-5">
-          {/* Page-Level Filter Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Filter status tugas">
-              {(
-                [
-                  { id: 'ALL', label: 'Semua', count: totalCount },
-                  { id: 'ACTIVE', label: 'Aktif', count: activeCount },
-                  { id: 'COMPLETED', label: 'Selesai', count: completedCount },
-                ] as const
-              ).map((item) => {
-                const isActive = scheduleFilter === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => setScheduleFilter(item.id)}
-                    className={`inline-flex items-center gap-2 px-3.5 h-10 rounded-lg text-xs font-semibold transition duration-150 ease-out cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2562eb]/30 active:scale-[0.98] whitespace-nowrap ${
-                      isActive
-                        ? 'bg-[#2562eb] text-white shadow-sm'
-                        : 'bg-[#f8fafc] text-[#475569] border border-[#e2e8f0] hover:bg-slate-100 hover:text-[#0f2342]'
-                    }`}
-                  >
-                    <span>{item.label}</span>
-                    <span
-                      className={`px-1.5 py-0.5 rounded-full text-[11px] font-bold tabular-nums ${
-                        isActive ? 'bg-white/20 text-white' : 'bg-white text-[#0f2342] border border-[#e2e8f0]'
-                      }`}
-                    >
-                      {item.count}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+      {isDoneView && (
+        <div className="animate-enter bg-white border border-[#dce5f0] rounded-2xl p-5 sm:p-6 shadow-[var(--shadow-card)] flex flex-col gap-5 max-w-xl">
+          <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-5 text-center space-y-2">
+            <CheckCircle size={32} weight="fill" className="text-emerald-600 mx-auto" aria-hidden="true" />
+            <h2 className="text-lg font-bold text-emerald-950">Tugas Diperbarui</h2>
+            <p className="text-xs text-emerald-800 leading-relaxed">
+              Pesanan <span className="font-mono font-bold">{lastCompletedOrderId}</span> telah diperbarui ke status{' '}
+              <strong>
+                {lastUpdatedStatus ? getOrderStatusMeta(lastUpdatedStatus).label : ''}
+              </strong>
+              .
+            </p>
           </div>
 
-          {/* Empty State */}
-          {filteredTasks.length === 0 ? (
-            <div className="border border-dashed border-[#cbd5e1] bg-[#f8fafc] rounded-xl p-6 text-center space-y-3">
-              <CalendarCheck size={32} weight="duotone" className="text-[#64748b] mx-auto" aria-hidden="true" />
-              <div className="space-y-1">
-                <p className="text-sm font-bold text-[#0f2342]">
-                  {scheduleFilter === 'ACTIVE'
-                    ? 'Semua tugas hari ini sudah selesai'
-                    : scheduleFilter === 'COMPLETED'
-                    ? 'Belum ada tugas yang diselesaikan'
-                    : 'Belum ada jadwal tugas'}
-                </p>
-                <p className="text-xs text-[#64748b]">
-                  Tampilkan seluruh jadwal untuk memeriksa daftar tugas lainnya.
-                </p>
-              </div>
-              {scheduleFilter !== 'ALL' && (
+          <button
+            type="button"
+            onClick={() => {
+              setLastCompletedOrderId(null);
+              setLastUpdatedStatus(null);
+              setKurirTab('JADWAL');
+            }}
+            className="w-full inline-flex items-center justify-center gap-2 bg-[#1d56d8] hover:bg-[#1646b8] text-white font-semibold text-sm h-11 rounded-lg cursor-pointer active:scale-[0.98]"
+          >
+            <ArrowLeft size={16} weight="bold" aria-hidden="true" />
+            <span>Kembali ke Jadwal Hari Ini</span>
+          </button>
+        </div>
+      )}
+
+      {/* =========================================================================
+          JADWAL KURIR
+      ========================================================================== */}
+      {!isDoneView && kurirTab === 'JADWAL' && (
+        <div className="animate-enter bg-white border border-[#dce5f0] rounded-2xl p-5 sm:p-6 shadow-[var(--shadow-card)] flex flex-col gap-5">
+          <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Filter status tugas">
+            {(
+              [
+                { id: 'ALL', label: 'Semua', count: totalCount },
+                { id: 'ACTIVE', label: 'Aktif', count: activeCount },
+                { id: 'COMPLETED', label: 'Selesai', count: completedCount },
+              ] as const
+            ).map((item) => {
+              const isSelected = scheduleFilter === item.id;
+              return (
                 <button
+                  key={item.id}
                   type="button"
-                  onClick={() => setScheduleFilter('ALL')}
-                  className="inline-flex items-center justify-center bg-white border border-[#cbd5e1] hover:bg-slate-100 text-[#0f2342] font-semibold text-xs px-4 h-10 rounded-lg transition duration-150 ease-out cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2562eb]/30 active:scale-[0.98]"
+                  onClick={() => setScheduleFilter(item.id)}
+                  className={`inline-flex items-center gap-2 px-3.5 h-10 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap transition duration-150 ease-out active:scale-[0.98] ${
+                    isSelected
+                      ? 'bg-[#1d56d8] text-white shadow-2xs'
+                      : 'bg-[#f8fafc] text-[#475569] border border-[#e2e8f0] hover:bg-white hover:text-[#0f2342]'
+                  }`}
                 >
-                  Tampilkan Semua Tugas
+                  <span>{item.label}</span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded-md text-[11px] font-bold tabular-nums ${
+                      isSelected
+                        ? 'bg-white/20 text-white'
+                        : 'bg-white text-[#0f2342] border border-[#e2e8f0]'
+                    }`}
+                  >
+                    {item.count}
+                  </span>
                 </button>
-              )}
+              );
+            })}
+          </div>
+
+          {isLoadingTasks ? (
+            <div className="space-y-3">
+              {[1, 2, 3].map((i) => (
+                <div key={i} className="h-20 rounded-xl bg-[#f8fafc] border border-[#e2e8f0] animate-pulse" />
+              ))}
+            </div>
+          ) : filteredTasks.length === 0 ? (
+            <div className="border border-dashed border-[#cbd5e1] bg-[#f8fafc] rounded-xl p-8 text-center space-y-2">
+              <CalendarCheck size={32} weight="duotone" className="text-[#1d56d8] mx-auto" aria-hidden="true" />
+              <p className="text-sm font-bold text-[#0f2342]">Belum ada tugas untuk ditampilkan</p>
+              <p className="text-xs text-[#64748b]">
+                Tugas penjemputan & pengantaran yang ditugaskan Admin akan muncul di sini.
+              </p>
             </div>
           ) : (
             <>
-              {/* Mobile Cards (< md) */}
               <div className="md:hidden space-y-3">
                 {filteredTasks.map((t) => {
-                  const isSelected = t.id === activeTaskId;
+                  const done = isTaskDone(t);
+                  const isSelected = t.id_pesanan === activeTask?.id_pesanan;
+                  const statusMeta = getOrderStatusMeta(t.status_pesanan);
                   return (
                     <button
-                      key={t.id}
+                      key={t.id_pesanan}
                       type="button"
                       onClick={() => handleSelectTask(t)}
-                      className={`w-full text-left border rounded-xl p-4 space-y-3 transition duration-150 ease-out cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2562eb]/30 active:scale-[0.98] ${
+                      className={`w-full text-left border rounded-xl p-4 space-y-2.5 cursor-pointer transition duration-150 ease-out active:scale-[0.99] ${
                         isSelected
-                          ? 'border-[#2562eb] bg-[#eff6ff]/60'
-                          : 'border-[#e2e8f0] bg-[#f8fafc] hover:bg-slate-50'
+                          ? 'border-[#1d56d8] bg-[#eef4ff]/60'
+                          : 'border-[#e2e8f0] bg-[#f8fafc]'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2">
-                          <span className="font-bold text-sm text-[#0f2342] tabular-nums">{t.time}</span>
-                          <TaskTypeBadge type={t.type} />
+                          <span className="font-bold text-xs text-[#0f2342] tabular-nums">
+                            {formatTimeID(t.created_at)}
+                          </span>
+                          <TaskTypeBadge type={t.jenis_tugas} />
                         </div>
-                        {t.status === 'COMPLETED' ? (
-                          <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-full whitespace-nowrap">
-                            <Check size={12} weight="bold" aria-hidden="true" />
-                            <span>Selesai</span>
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#2562eb]">
-                            <span>Buka Tugas</span>
-                            <ArrowRight size={12} weight="bold" aria-hidden="true" />
-                          </span>
-                        )}
+                        <span className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full ${statusMeta.badgeClass}`}>
+                          {statusMeta.shortLabel}
+                        </span>
                       </div>
 
-                      <div className="space-y-1">
-                        <p className="text-sm font-bold text-[#0f2342] tabular-nums">
-                          {t.orderId} · {t.customerName}
+                      <div>
+                        <p className="text-sm font-bold text-[#0f2342]">
+                          {t.nama_pelanggan}
                         </p>
-                        <p className="text-xs text-[#475569] leading-relaxed">{t.address}</p>
+                        <p className="font-mono text-[11px] text-[#64748b]">
+                          {formatShortId(t.id_pesanan)}
+                        </p>
+                        <p className="text-xs text-[#475569] mt-1 leading-relaxed">{t.alamat}</p>
                       </div>
 
                       <div className="flex items-center justify-between pt-2 border-t border-[#e2e8f0] text-xs text-[#64748b] tabular-nums">
                         <span>
-                          {t.serviceName} · {t.weight} kg
+                          {t.jenis_cucian} · {t.berat} kg
                         </span>
-                        <span>
-                          {t.distance} · {t.eta}
+                        <span className="font-bold text-[#1d56d8] inline-flex items-center gap-1">
+                          <span>{done ? 'Detail' : 'Proses'}</span>
+                          <ArrowRight size={14} weight="bold" aria-hidden="true" />
                         </span>
                       </div>
                     </button>
@@ -315,60 +542,59 @@ export default function KurirPortal() {
                 })}
               </div>
 
-              {/* Desktop Aligned Rows (md+) */}
               <div className="hidden md:block border border-[#e2e8f0] rounded-xl overflow-hidden">
-                <div className="bg-[#f8fafc] px-5 py-3 border-b border-[#e2e8f0] grid grid-cols-12 gap-4 text-xs font-semibold text-[#475569]">
-                  <span className="col-span-2">Waktu</span>
-                  <span className="col-span-4">Tugas & Pelanggan</span>
-                  <span className="col-span-4">Alamat & Jarak</span>
-                  <span className="col-span-2 text-right">Aksi</span>
+                <div className="bg-[#f8fafc] px-5 py-3 border-b border-[#e2e8f0] grid grid-cols-12 gap-4 text-xs font-bold text-[#475569]">
+                  <span className="col-span-2">Tugas</span>
+                  <span className="col-span-4">Pelanggan & Cucian</span>
+                  <span className="col-span-4">Alamat Tujuan</span>
+                  <span className="col-span-2 text-right">Status</span>
                 </div>
-
                 <div className="divide-y divide-[#e2e8f0]">
                   {filteredTasks.map((t) => {
-                    const isSelected = t.id === activeTaskId;
+                    const isSelected = t.id_pesanan === activeTask?.id_pesanan;
+                    const statusMeta = getOrderStatusMeta(t.status_pesanan);
                     return (
                       <button
-                        key={t.id}
+                        key={t.id_pesanan}
                         type="button"
                         onClick={() => handleSelectTask(t)}
-                        className={`w-full text-left px-5 py-4 grid grid-cols-12 gap-4 items-center cursor-pointer transition duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#2562eb]/30 active:scale-[0.98] ${
-                          isSelected ? 'bg-[#eff6ff]/60' : 'bg-white hover:bg-[#f8fafc]'
+                        className={`w-full text-left px-5 py-4 grid grid-cols-12 gap-4 items-center cursor-pointer transition duration-150 ease-out ${
+                          isSelected
+                            ? 'bg-[#eef4ff]/70 shadow-[inset_3px_0_0_#1d56d8]'
+                            : 'bg-white hover:bg-[#f8fafc]'
                         }`}
                       >
                         <span className="col-span-2 flex flex-col items-start gap-1">
-                          <span className="font-bold text-sm text-[#0f2342] tabular-nums">{t.time}</span>
-                          <TaskTypeBadge type={t.type} />
+                          <span className="font-bold text-xs text-[#0f2342] tabular-nums">
+                            {formatTimeID(t.created_at)}
+                          </span>
+                          <TaskTypeBadge type={t.jenis_tugas} />
                         </span>
 
                         <span className="col-span-4 min-w-0 block">
-                          <span className="block font-bold text-sm text-[#0f2342] tabular-nums">
-                            {t.orderId} · {t.customerName}
+                          <span className="block font-bold text-sm text-[#0f2342] truncate">
+                            {t.nama_pelanggan}
                           </span>
-                          <span className="block text-xs text-[#64748b] tabular-nums mt-0.5">
-                            {t.serviceName} · {t.weight} kg
+                          <span className="block text-xs text-[#64748b] tabular-nums mt-0.5 truncate">
+                            {t.jenis_cucian} · {t.berat} kg · {formatRupiah(t.total_harga)}
                           </span>
                         </span>
 
                         <span className="col-span-4 min-w-0 block">
-                          <span className="block text-xs font-medium text-[#0f2342]">{t.address}</span>
-                          <span className="block text-xs text-[#64748b] tabular-nums mt-0.5">
-                            {t.distance} · Estimasi {t.eta}
+                          <span className="block text-xs font-medium text-[#0f2342] line-clamp-2">
+                            {t.alamat}
+                          </span>
+                          <span className="block font-mono text-[11px] text-[#64748b] mt-0.5">
+                            {formatShortId(t.id_pesanan)}
                           </span>
                         </span>
 
                         <span className="col-span-2 flex justify-end">
-                          {t.status === 'COMPLETED' ? (
-                            <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-full whitespace-nowrap">
-                              <Check size={12} weight="bold" aria-hidden="true" />
-                              <span>Selesai</span>
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#2562eb] whitespace-nowrap">
-                              <span>Lihat Tugas</span>
-                              <ArrowRight size={13} weight="bold" aria-hidden="true" />
-                            </span>
-                          )}
+                          <span
+                            className={`inline-flex items-center text-[11px] font-semibold px-2.5 py-1 rounded-full whitespace-nowrap ${statusMeta.badgeClass}`}
+                          >
+                            {statusMeta.shortLabel}
+                          </span>
                         </span>
                       </button>
                     );
@@ -381,399 +607,530 @@ export default function KurirPortal() {
       )}
 
       {/* =========================================================================
-          SCREENS 23-25: DETAIL TUGAS & KONFIRMASI TIMBANGAN
+          DETAIL TUGAS & UPLOAD BUKTI
       ========================================================================== */}
-      {!isDoneView && kurirTab === 'TUGAS' && activeTask && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
-          {/* Task Context Card */}
-          <div className="bg-white border border-[#dce5f0] rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col gap-5">
-            <div className="flex items-start justify-between gap-3 pb-3 border-b border-[#e2e8f0]">
-              <div>
-                <span className="text-xs font-semibold text-[#2562eb]">ID Order</span>
-                <h2 className="text-2xl font-bold text-[#0f2342] mt-0.5 tabular-nums">
-                  {activeTask.orderId}
-                </h2>
-              </div>
-              <div className="flex items-center gap-2">
-                <TaskTypeBadge type={activeTask.type} />
-                {activeTask.status === 'COMPLETED' && (
-                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 whitespace-nowrap">
-                    <Check size={12} weight="bold" aria-hidden="true" />
-                    <span>Selesai</span>
-                  </span>
-                )}
-              </div>
-            </div>
-
-            <div className="bg-[#f8fafc] border border-[#e2e8f0] rounded-xl p-4 space-y-3 text-xs sm:text-sm">
-              <div className="flex justify-between gap-4">
-                <span className="text-[#64748b]">Pelanggan</span>
-                <span className="font-bold text-[#0f2342] text-right">{activeTask.customerName}</span>
-              </div>
-              <div className="flex justify-between items-center gap-4">
-                <span className="text-[#64748b]">Telepon / WhatsApp</span>
-                <a
-                  href={`tel:${activeTask.phone}`}
-                  className="inline-flex items-center gap-1.5 font-semibold text-[#2562eb] hover:text-[#1d4ed8] hover:underline tabular-nums transition duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2562eb]/30 rounded"
+      {!isDoneView && kurirTab === 'TUGAS' && (
+        activeTask ? (
+          <div className="animate-enter space-y-4">
+            {tasks.length > 1 && (
+              <div className="bg-white border border-[#dce5f0] rounded-xl px-4 py-3 shadow-[var(--shadow-card)] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <span className="text-xs font-semibold text-[#475569] tabular-nums">
+                  Menampilkan tugas{' '}
+                  <strong className="text-[#0f2342]">
+                    {tasks.findIndex((t) => t.id_pesanan === activeTask.id_pesanan) + 1}
+                  </strong>{' '}
+                  dari <strong className="text-[#0f2342]">{tasks.length}</strong>
+                </span>
+                <select
+                  aria-label="Pilih tugas aktif"
+                  value={activeTask.id_pesanan}
+                  onChange={(e) => {
+                    const nextTask = tasks.find((t) => t.id_pesanan === e.target.value);
+                    if (nextTask) {
+                      handleSelectTask(nextTask, 'TUGAS');
+                    }
+                  }}
+                  className="bg-[#f8fafc] border border-[#cbd5e1] rounded-lg px-3 py-1.5 text-xs font-semibold text-[#0f2342] cursor-pointer max-w-full sm:max-w-xs"
                 >
-                  <Phone size={14} weight="bold" aria-hidden="true" />
-                  <span>{activeTask.phone}</span>
-                </a>
+                  {tasks.map((t, idx) => (
+                    <option key={t.id_pesanan} value={t.id_pesanan}>
+                      #{idx + 1} · {t.nama_pelanggan} ({t.jenis_tugas === 'penjemputan' ? 'Jemput' : 'Antar'})
+                    </option>
+                  ))}
+                </select>
               </div>
-              <div className="flex justify-between gap-4">
-                <span className="text-[#64748b] shrink-0">Alamat</span>
-                <span className="font-medium text-[#0f2342] text-right">{activeTask.address}</span>
-              </div>
-              <div className="flex justify-between gap-4">
-                <span className="text-[#64748b]">Layanan</span>
-                <span className="font-medium text-[#0f2342] tabular-nums text-right">
-                  {activeTask.serviceName} · {activeTask.weight} kg
-                </span>
-              </div>
-              <div className="flex justify-between gap-4">
-                <span className="text-[#64748b]">Jarak & Estimasi</span>
-                <span className="font-semibold text-[#0f2342] tabular-nums">
-                  {activeTask.distance} ({activeTask.eta})
-                </span>
-              </div>
-            </div>
+            )}
 
-            <div className="flex flex-col sm:flex-row gap-3">
-              <button
-                type="button"
-                onClick={() => setKurirTab('RUTE')}
-                className="flex-1 inline-flex items-center justify-center gap-2 bg-[#f8fafc] border border-[#cbd5e1] hover:bg-slate-100 text-xs font-bold text-[#0f2342] h-11 px-4 rounded-lg transition duration-150 ease-out cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2562eb]/30 active:scale-[0.98] whitespace-nowrap"
-              >
-                <MapTrifold size={16} weight="bold" aria-hidden="true" />
-                <span>Buka Rute Navigasi</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setKurirTab('JADWAL')}
-                className="inline-flex items-center justify-center gap-1.5 bg-white border border-[#e2e8f0] hover:bg-[#f8fafc] text-xs font-semibold text-[#475569] h-11 px-4 rounded-lg transition duration-150 ease-out cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2562eb]/30 active:scale-[0.98] whitespace-nowrap"
-              >
-                <ArrowLeft size={14} weight="bold" aria-hidden="true" />
-                <span>Jadwal</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Digital-Scale Confirmation Form (Screen 25) */}
-          <form
-            onSubmit={confirmForm.handleSubmit(handleConfirmTask)}
-            noValidate
-            className="bg-white border border-[#dce5f0] rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col gap-5"
-          >
-            <div className="flex items-center gap-2 border-b border-[#e2e8f0] pb-3">
-              <Scales size={18} weight="bold" className="text-[#2562eb]" aria-hidden="true" />
-              <h2 className="font-bold text-[#0f2342] text-base">Konfirmasi Timbangan Digital</h2>
-            </div>
-
-            <div className="space-y-4">
-              <div>
-                <label htmlFor="kurir-actual-weight" className="block text-xs font-semibold text-[#0f2342] mb-1.5">
-                  Berat Timbangan Aktual (kg)
-                </label>
-                <div className="flex items-center gap-3">
-                  <input
-                    id="kurir-actual-weight"
-                    type="number"
-                    step="0.5"
-                    min="0.5"
-                    {...confirmForm.register('actualWeight', { valueAsNumber: true })}
-                    className={`w-36 bg-[#f8fafc] border rounded-lg px-3.5 py-2.5 text-base font-bold text-[#0f2342] placeholder:text-[#64748b] tabular-nums transition duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2562eb]/30 ${
-                      confirmForm.formState.errors.actualWeight
-                        ? 'border-red-400 focus:border-red-500'
-                        : 'border-[#cbd5e1] focus:border-[#2562eb]'
-                    }`}
-                  />
-                  <span className="text-xs text-[#64748b]">Timbang di depan pelanggan</span>
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+            <div className="bg-white border border-[#dce5f0] rounded-2xl p-5 sm:p-6 shadow-[var(--shadow-card)] flex flex-col gap-5">
+              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5 pb-3.5 border-b border-[#e2e8f0]">
+                <div className="min-w-0">
+                  <span className="text-xs font-bold text-[#1d56d8]">ID Pesanan</span>
+                  <h2 className="font-mono text-xs sm:text-sm font-bold text-[#0f2342] mt-0.5 break-all">
+                    {activeTask.id_pesanan}
+                  </h2>
                 </div>
-                {confirmForm.formState.errors.actualWeight && (
-                  <p className="text-xs text-red-600 mt-1.5 font-medium">
-                    {confirmForm.formState.errors.actualWeight.message}
-                  </p>
-                )}
-              </div>
-
-              <div>
-                <label htmlFor="kurir-confirmed-notes" className="block text-xs font-semibold text-[#0f2342] mb-1.5">
-                  Catatan Kondisi Pakaian
-                </label>
-                <textarea
-                  id="kurir-confirmed-notes"
-                  rows={3}
-                  {...confirmForm.register('confirmedNotes')}
-                  className={`w-full bg-[#f8fafc] border rounded-lg px-3.5 py-2.5 text-sm text-[#0f2342] placeholder:text-[#64748b] transition duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2562eb]/30 ${
-                    confirmForm.formState.errors.confirmedNotes
-                      ? 'border-red-400 focus:border-red-500'
-                      : 'border-[#cbd5e1] focus:border-[#2562eb]'
-                  }`}
-                />
-                {confirmForm.formState.errors.confirmedNotes && (
-                  <p className="text-xs text-red-600 mt-1.5 font-medium">
-                    {confirmForm.formState.errors.confirmedNotes.message}
-                  </p>
-                )}
-              </div>
-
-              <div className="bg-[#eff6ff] border border-blue-200 rounded-xl p-3.5 text-xs text-[#0f2342]">
-                <p className="font-semibold text-[#2562eb]">Pembaruan status order:</p>
-                <p className="flex items-center gap-1.5 text-[#475569] mt-1">
-                  <ArrowRight size={12} weight="bold" className="text-[#2562eb] shrink-0" aria-hidden="true" />
-                  <span>
-                    {activeTask.type === 'Pickup'
-                      ? 'Status berubah menjadi DITERIMA di workshop'
-                      : 'Status berubah menjadi SELESAI diantar'}
+                <div className="flex items-center gap-2 shrink-0">
+                  <TaskTypeBadge type={activeTask.jenis_tugas} />
+                  <span
+                    className={`px-2.5 py-0.5 rounded-full text-xs font-semibold ${
+                      getOrderStatusMeta(activeTask.status_pesanan).badgeClass
+                    }`}
+                  >
+                    {getOrderStatusMeta(activeTask.status_pesanan).shortLabel}
                   </span>
+                </div>
+              </div>
+
+              <div className="bg-[#f8fafc] border border-[#e2e8f0] rounded-xl p-4 space-y-3 text-xs sm:text-sm">
+                <div className="flex justify-between gap-4">
+                  <span className="text-[#64748b]">Pelanggan</span>
+                  <span className="font-bold text-[#0f2342] text-right">
+                    {activeTask.nama_pelanggan}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-4">
+                  <span className="text-[#64748b] shrink-0">Alamat</span>
+                  <span className="font-medium text-[#0f2342] text-right">
+                    {activeTask.alamat}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-4">
+                  <span className="text-[#64748b]">Cucian</span>
+                  <span className="font-medium text-[#0f2342] tabular-nums text-right">
+                    {activeTask.jenis_cucian} · {activeTask.berat} kg
+                  </span>
+                </div>
+                <div className="flex justify-between gap-4">
+                  <span className="text-[#64748b]">Total Tagihan</span>
+                  <span className="font-extrabold text-[#1d56d8] tabular-nums">
+                    {formatRupiah(activeTask.total_harga)}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-4">
+                  <span className="text-[#64748b]">Waktu Masuk</span>
+                  <span className="text-[#0f2342] tabular-nums">
+                    {formatDateTimeID(activeTask.created_at)}
+                  </span>
+                </div>
+              </div>
+
+              {/* Quick Field Contact Buttons */}
+              <div className="grid grid-cols-2 gap-3">
+                <a
+                  href={`tel:${activeTask.no_telp}`}
+                  className="inline-flex items-center justify-center gap-1.5 bg-[#f8fafc] border border-[#e2e8f0] hover:border-[#cbd5e1] text-xs font-bold text-[#0f2342] h-11 rounded-lg active:scale-[0.98]"
+                >
+                  <Phone size={16} weight="bold" className="text-[#1d56d8]" aria-hidden="true" />
+                  <span>Telepon</span>
+                </a>
+                {activeWaUrl && (
+                  <a
+                    href={activeWaUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center justify-center gap-1.5 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 text-xs font-bold text-emerald-800 h-11 rounded-lg active:scale-[0.98]"
+                  >
+                    <WhatsappLogo size={16} weight="fill" className="text-emerald-600" aria-hidden="true" />
+                    <span>WhatsApp</span>
+                  </a>
+                )}
+              </div>
+
+              <div className="flex flex-col sm:flex-row gap-3">
+                <button
+                  type="button"
+                  onClick={() => setKurirTab('RUTE')}
+                  className="w-full sm:w-auto sm:flex-1 inline-flex items-center justify-center gap-2 bg-[#eef4ff] border border-[#c7dafc] hover:bg-blue-100 text-xs font-bold text-[#1d56d8] h-11 px-4 rounded-lg cursor-pointer whitespace-nowrap active:scale-[0.98]"
+                >
+                  <MapTrifold size={16} weight="bold" aria-hidden="true" />
+                  <span>Buka Peta Rute</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setKurirTab('JADWAL')}
+                  className="inline-flex items-center justify-center gap-1.5 bg-white border border-[#e2e8f0] hover:bg-[#f8fafc] text-xs font-semibold text-[#475569] h-11 px-4 rounded-lg cursor-pointer whitespace-nowrap active:scale-[0.98]"
+                >
+                  <ArrowLeft size={14} weight="bold" aria-hidden="true" />
+                  <span>Jadwal</span>
+                </button>
+              </div>
+            </div>
+
+            {activeTransition ? (
+              <form
+                onSubmit={(e) => void handleSubmitStatusUpdate(e)}
+                noValidate
+                className="bg-white border border-[#dce5f0] rounded-2xl p-5 sm:p-6 shadow-[var(--shadow-card)] flex flex-col gap-5"
+              >
+                <div className="flex items-center gap-2 border-b border-[#e2e8f0] pb-3.5">
+                  <Camera size={18} weight="bold" className="text-[#1d56d8]" aria-hidden="true" />
+                  <h2 className="font-bold text-[#0f2342] text-base">
+                    Pembaruan Status & Bukti Serah Terima
+                  </h2>
+                </div>
+
+                {submitError && (
+                  <div
+                    role="alert"
+                    className="bg-red-50 border border-red-200 text-red-900 rounded-xl p-3.5 text-xs font-semibold flex items-center gap-2"
+                  >
+                    <WarningCircle size={16} weight="fill" className="text-red-600 shrink-0" aria-hidden="true" />
+                    <span>{submitError}</span>
+                  </div>
+                )}
+
+                <div className="bg-[#eef4ff] border border-[#c7dafc] rounded-xl p-4 text-xs text-[#0f2342] flex items-center justify-between gap-2 flex-wrap">
+                  <span className="font-semibold text-[#475569]">
+                    {getOrderStatusMeta(activeTask.status_pesanan).label}
+                  </span>
+                  <ArrowRight size={14} weight="bold" className="text-[#1d56d8] shrink-0" aria-hidden="true" />
+                  <span className="font-bold text-[#1d56d8]">
+                    {getOrderStatusMeta(activeTransition.nextStatus).label}
+                  </span>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-[#0f2342] mb-1.5">
+                    Foto Bukti Serah Terima{' '}
+                    {activeTransition.requiresPhoto ? (
+                      <span className="text-red-600">* (Wajib)</span>
+                    ) : (
+                      <span className="text-[#64748b] font-normal">(Opsional)</span>
+                    )}
+                  </label>
+
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+                    onChange={handleFileChange}
+                    className="hidden"
+                  />
+
+                  <div className="border-2 border-dashed border-[#c7dafc] rounded-xl p-4 text-center bg-[#f8fafc] space-y-3">
+                    {previewUrl && selectedFile ? (
+                      <div className="space-y-2.5">
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={previewUrl}
+                          alt="Pratinjau foto bukti serah terima"
+                          className="max-h-52 mx-auto rounded-lg object-cover border border-[#e2e8f0] shadow-xs"
+                        />
+                        <p className="text-xs font-semibold text-[#0f2342] tabular-nums">
+                          {selectedFile.name} · {(selectedFile.size / 1024 / 1024).toFixed(2)} MB
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedFile(null);
+                            setPreviewUrl(null);
+                            if (fileInputRef.current) fileInputRef.current.value = '';
+                          }}
+                          className="text-xs font-bold text-red-600 hover:underline cursor-pointer"
+                        >
+                          Hapus / Ganti Foto
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="py-2 space-y-2.5">
+                        <p className="text-xs text-[#475569]">
+                          Format .jpg, .jpeg, .png, atau .webp (Maks. 5 MB)
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => fileInputRef.current?.click()}
+                          className="inline-flex items-center gap-1.5 bg-white border border-[#cbd5e1] hover:border-[#1d56d8] hover:bg-[#eef4ff] text-xs font-bold text-[#1d56d8] px-4 h-10 rounded-lg cursor-pointer active:scale-[0.98]"
+                        >
+                          <UploadSimple size={16} weight="bold" aria-hidden="true" />
+                          <span>Pilih / Ambil Foto Bukti</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {fileError && (
+                    <p className="text-xs text-red-600 mt-1.5 font-medium">{fileError}</p>
+                  )}
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="kurir-catatan"
+                    className="block text-xs font-bold text-[#0f2342] mb-1.5"
+                  >
+                    Catatan Lapangan (Opsional, maks. 500 karakter)
+                  </label>
+                  <textarea
+                    id="kurir-catatan"
+                    rows={3}
+                    maxLength={500}
+                    value={catatan}
+                    onChange={(e) => setCatatan(e.target.value)}
+                    placeholder="Contoh: Diterima langsung oleh pemilik di teras rumah..."
+                    className="w-full bg-[#f8fafc] focus:bg-white border border-[#cbd5e1] focus:border-[#1d56d8] rounded-lg px-3.5 py-2.5 text-sm text-[#0f2342]"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={isSubmittingStatus}
+                  className="w-full inline-flex items-center justify-center gap-2 bg-[#1d56d8] hover:bg-[#1646b8] text-white font-semibold text-sm h-11 rounded-lg shadow-sm cursor-pointer active:scale-[0.98] disabled:opacity-60"
+                >
+                  {isSubmittingStatus ? (
+                    <>
+                      <CircleNotch size={16} weight="bold" className="animate-spin" aria-hidden="true" />
+                      <span>Mengunggah & Menyimpan...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Check size={16} weight="bold" aria-hidden="true" />
+                      <span>{activeTransition.label}</span>
+                    </>
+                  )}
+                </button>
+              </form>
+            ) : (
+              <div className="bg-white border border-[#dce5f0] rounded-2xl p-6 shadow-[var(--shadow-card)] space-y-3">
+                <div className="flex items-center gap-2 text-emerald-800 font-bold text-sm">
+                  <CheckCircle size={18} weight="fill" className="text-emerald-600" aria-hidden="true" />
+                  <span>Tidak ada aksi kurir tersisa</span>
+                </div>
+                <p className="text-xs text-[#475569] leading-relaxed">
+                  Pesanan ini sedang berada pada status{' '}
+                  <strong>{getOrderStatusMeta(activeTask.status_pesanan).label}</strong> dan tidak memerlukan transisi dari kurir saat ini.
                 </p>
               </div>
+            )}
             </div>
-
+          </div>
+        ) : (
+          <div className="bg-white border border-[#dce5f0] rounded-2xl p-8 text-center space-y-3 shadow-[var(--shadow-card)]">
+            <Truck size={32} weight="duotone" className="text-[#1d56d8] mx-auto" aria-hidden="true" />
+            <p className="text-sm font-bold text-[#0f2342]">Belum ada tugas dipilih</p>
             <button
-              type="submit"
-              className="w-full inline-flex items-center justify-center gap-2 bg-[#2562eb] hover:bg-[#1d4ed8] text-white font-semibold text-sm h-11 rounded-lg transition duration-150 ease-out shadow-sm cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2562eb]/30 active:scale-[0.98] whitespace-nowrap"
+              type="button"
+              onClick={() => setKurirTab('JADWAL')}
+              className="inline-flex items-center justify-center bg-[#1d56d8] text-white text-xs font-semibold px-4 h-10 rounded-lg cursor-pointer"
             >
-              <Check size={16} weight="bold" aria-hidden="true" />
-              <span>Konfirmasi {activeTask.type} Selesai</span>
+              Lihat Jadwal Hari Ini
             </button>
-          </form>
-        </div>
+          </div>
+        )
       )}
 
       {/* =========================================================================
-          SCREEN 24: RUTE PENGANTARAN & TIMELINE BERURUTAN
+          RUTE PENGANTARAN (GOOGLE MAPS)
       ========================================================================== */}
-      {!isDoneView && kurirTab === 'RUTE' && activeTask && (
-        <div className="space-y-6">
-          {/* Active Stop Route Preview */}
-          <div className="bg-white border border-[#dce5f0] rounded-2xl p-4 sm:p-6 shadow-sm">
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              {/* Map Preview */}
-              <div className="border border-[#e2e8f0] rounded-xl overflow-hidden flex flex-col">
-                <div className="bg-[#f8fafc] px-4 py-3 border-b border-[#e2e8f0] flex items-center justify-between text-xs font-bold text-[#0f2342]">
-                  <span>Pratinjau Rute Tujuan</span>
-                  <span className="text-[#2562eb] font-semibold tabular-nums">
-                    {activeTask.eta} ({activeTask.distance})
-                  </span>
-                </div>
-                <div className="bg-slate-100 h-60 relative flex items-center justify-center p-4">
-                  <div className="absolute inset-0 opacity-40 bg-[radial-gradient(#2562eb_1px,transparent_1px)] [background-size:20px_20px]"></div>
-                  <div className="absolute w-2/3 h-1.5 bg-[#2562eb] rounded-full rotate-6 shadow-sm"></div>
-                  <div className="absolute left-6 sm:left-10 top-12 bg-[#0f2342] text-white text-[11px] font-bold px-2.5 py-1 rounded-lg shadow">
-                    Workshop Iqbal Laundry
+      {!isDoneView && kurirTab === 'RUTE' && (
+        activeTask ? (
+          <div className="animate-enter space-y-6">
+            <div className="bg-white border border-[#dce5f0] rounded-2xl p-5 sm:p-6 shadow-[var(--shadow-card)]">
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                <div className="border border-[#e2e8f0] rounded-xl overflow-hidden flex flex-col">
+                  <div className="bg-[#f8fafc] px-4 py-3 border-b border-[#e2e8f0] flex items-center justify-between text-xs font-bold text-[#0f2342]">
+                    <span>Peta Lokasi Tujuan</span>
+                    <TaskTypeBadge type={activeTask.jenis_tugas} />
                   </div>
-                  <div className="absolute right-6 sm:right-10 bottom-12 inline-flex items-center gap-1 bg-red-600 text-white text-[11px] font-bold px-2.5 py-1 rounded-lg shadow">
-                    <MapPin size={12} weight="fill" aria-hidden="true" />
-                    <span>{activeTask.customerName}</span>
-                  </div>
-                </div>
-                <p className="px-4 py-2.5 text-xs text-[#64748b] bg-[#f8fafc] border-t border-[#e2e8f0]">
-                  Rute tercepat melalui jalan utama Bandung Kota.
-                </p>
-              </div>
-
-              {/* Active Stop Navigation Info */}
-              <div className="flex flex-col justify-between gap-5">
-                <div>
-                  <div className="flex items-center justify-between border-b border-[#e2e8f0] pb-3 mb-3">
-                    <h2 className="font-bold text-[#0f2342] text-base">
-                      Tujuan Aktif · {activeTask.orderId}
-                    </h2>
-                    <TaskTypeBadge type={activeTask.type} />
-                  </div>
-                  <div className="space-y-2.5 text-xs sm:text-sm">
-                    <div className="flex justify-between gap-4 py-1 border-b border-[#e2e8f0]">
-                      <span className="text-[#64748b]">Pelanggan</span>
-                      <span className="font-semibold text-[#0f2342]">{activeTask.customerName}</span>
-                    </div>
-                    <div className="flex justify-between gap-4 py-1 border-b border-[#e2e8f0]">
-                      <span className="text-[#64748b] shrink-0">Alamat</span>
-                      <span className="font-medium text-[#0f2342] text-right">{activeTask.address}</span>
-                    </div>
-                    <div className="flex justify-between gap-4 py-1 border-b border-[#e2e8f0]">
-                      <span className="text-[#64748b]">Jarak & Estimasi</span>
-                      <span className="font-bold text-[#0f2342] tabular-nums">
-                        {activeTask.distance} · {activeTask.eta}
-                      </span>
-                    </div>
-                    <div className="flex justify-between gap-4 py-1">
-                      <span className="text-[#64748b]">Kontak</span>
-                      <a
-                        href={`tel:${activeTask.phone}`}
-                        className="font-semibold text-[#2562eb] hover:underline tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2562eb]/30 rounded"
-                      >
-                        {activeTask.phone}
-                      </a>
-                    </div>
+                  <div className="h-64 bg-slate-100">
+                    <iframe
+                      title="Navigasi Google Maps Kurir"
+                      src={buildGoogleMapsEmbedUrl(
+                        activeTask.latitude,
+                        activeTask.longitude,
+                        activeTask.alamat
+                      )}
+                      className="w-full h-full border-0"
+                      loading="lazy"
+                      referrerPolicy="no-referrer-when-downgrade"
+                    />
                   </div>
                 </div>
 
-                <div className="flex flex-col sm:flex-row gap-3">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      showToast(`Navigasi Google Maps dibuka untuk rute ke ${activeTask.address}.`, 'info')
-                    }
-                    className="flex-1 inline-flex items-center justify-center gap-2 bg-[#2562eb] hover:bg-[#1d4ed8] text-white font-semibold text-xs h-11 px-4 rounded-lg transition duration-150 ease-out shadow-sm cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2562eb]/30 active:scale-[0.98] whitespace-nowrap"
-                  >
-                    <NavigationArrow size={15} weight="fill" aria-hidden="true" />
-                    <span>Buka di Google Maps</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleSelectTask(activeTask, 'TUGAS')}
-                    className="inline-flex items-center justify-center gap-1.5 bg-[#f8fafc] border border-[#cbd5e1] hover:bg-slate-100 text-xs font-bold text-[#0f2342] h-11 px-4 rounded-lg transition duration-150 ease-out cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2562eb]/30 active:scale-[0.98] whitespace-nowrap"
-                  >
-                    <span>Proses Tugas</span>
-                    <ArrowRight size={13} weight="bold" aria-hidden="true" />
-                  </button>
+                <div className="flex flex-col justify-between gap-5">
+                  <div>
+                    <div className="border-b border-[#e2e8f0] pb-3 mb-3">
+                      <h2 className="font-bold text-[#0f2342] text-base">
+                        Tujuan Aktif · {activeTask.nama_pelanggan}
+                      </h2>
+                    </div>
+                    <div className="space-y-2.5 text-xs sm:text-sm">
+                      <div className="flex justify-between gap-4 py-1 border-b border-[#e2e8f0]">
+                        <span className="text-[#64748b] shrink-0">Alamat</span>
+                        <span className="font-medium text-[#0f2342] text-right">
+                          {activeTask.alamat}
+                        </span>
+                      </div>
+                      <div className="flex justify-between gap-4 py-1 border-b border-[#e2e8f0]">
+                        <span className="text-[#64748b]">Koordinat</span>
+                        <span className="font-mono text-xs text-[#0f2342] tabular-nums">
+                          {activeTask.latitude != null && activeTask.longitude != null
+                            ? `${activeTask.latitude}, ${activeTask.longitude}`
+                            : 'Berdasarkan teks alamat'}
+                        </span>
+                      </div>
+                      <div className="flex justify-between gap-4 py-1">
+                        <span className="text-[#64748b]">Kontak</span>
+                        <a
+                          href={`tel:${activeTask.no_telp}`}
+                          className="font-semibold text-[#1d56d8] hover:underline tabular-nums"
+                        >
+                          {activeTask.no_telp}
+                        </a>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row gap-3">
+                    <a
+                      href={buildGoogleMapsDirectionsUrl(
+                        activeTask.latitude,
+                        activeTask.longitude,
+                        activeTask.alamat
+                      )}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="w-full sm:w-auto sm:flex-1 inline-flex items-center justify-center gap-2 bg-[#1d56d8] hover:bg-[#1646b8] text-white font-semibold text-xs h-11 px-4 rounded-lg shadow-sm whitespace-nowrap active:scale-[0.98]"
+                    >
+                      <NavigationArrow size={16} weight="fill" aria-hidden="true" />
+                      <span>Buka Rute di Google Maps</span>
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectTask(activeTask, 'TUGAS')}
+                      className="inline-flex items-center justify-center gap-1.5 bg-[#f8fafc] border border-[#cbd5e1] hover:bg-slate-100 text-xs font-bold text-[#0f2342] h-11 px-4 rounded-lg cursor-pointer whitespace-nowrap active:scale-[0.98]"
+                    >
+                      <span>Proses Tugas</span>
+                      <ArrowRight size={14} weight="bold" aria-hidden="true" />
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>
-          </div>
 
-          {/* Sequential Route Timeline */}
-          <section className="bg-white border border-[#dce5f0] rounded-2xl p-4 sm:p-6 shadow-sm">
-            <div className="flex items-center justify-between border-b border-[#e2e8f0] pb-3 mb-4">
-              <h2 className="font-bold text-[#0f2342] text-base">Urutan Rute Pemberhentian</h2>
-              <span className="text-xs font-medium text-[#64748b] tabular-nums">
-                {courierTasks.length} titik lokasi
-              </span>
-            </div>
+            <section className="bg-white border border-[#dce5f0] rounded-2xl p-5 sm:p-6 shadow-[var(--shadow-card)]">
+              <div className="flex items-center justify-between border-b border-[#e2e8f0] pb-3 mb-4">
+                <h2 className="font-bold text-[#0f2342] text-base">Daftar Pemberhentian Hari Ini</h2>
+                <span className="text-xs font-semibold text-[#64748b] tabular-nums">
+                  {tasks.length} titik lokasi
+                </span>
+              </div>
 
-            <ol className="space-y-3">
-              {courierTasks.map((stop, idx) => {
-                const isCurrent = stop.id === activeTask.id;
-                const isDone = stop.status === 'COMPLETED';
-                return (
-                  <li
-                    key={stop.id}
-                    className={`border rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 transition duration-150 ease-out ${
-                      isCurrent
-                        ? 'border-[#2562eb] bg-[#eff6ff]/50'
-                        : 'border-[#e2e8f0] bg-[#f8fafc]'
-                    }`}
-                  >
-                    <div className="flex items-start gap-3.5 min-w-0">
-                      <div className="flex flex-col items-center gap-1.5 pt-0.5 shrink-0">
+              <ol className="space-y-3">
+                {tasks.map((stop, idx) => {
+                  const isCurrent = stop.id_pesanan === activeTask.id_pesanan;
+                  const done = isTaskDone(stop);
+                  return (
+                    <li
+                      key={stop.id_pesanan}
+                      className={`border rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 transition duration-150 ease-out ${
+                        isCurrent
+                          ? 'border-[#1d56d8] bg-[#eef4ff]/60 shadow-[inset_3px_0_0_#1d56d8]'
+                          : 'border-[#e2e8f0] bg-[#f8fafc]'
+                      }`}
+                    >
+                      <div className="flex items-start gap-3 min-w-0">
                         <span
-                          className={`size-7 rounded-full text-xs font-bold flex items-center justify-center tabular-nums ${
-                            isDone
+                          className={`size-7 rounded-lg text-xs font-bold flex items-center justify-center shrink-0 tabular-nums ${
+                            done
                               ? 'bg-emerald-600 text-white'
                               : isCurrent
-                              ? 'bg-[#2562eb] text-white'
+                              ? 'bg-[#1d56d8] text-white'
                               : 'bg-white border border-[#cbd5e1] text-[#0f2342]'
                           }`}
                         >
                           {idx + 1}
                         </span>
-                        <span
-                          aria-hidden="true"
-                          className={`size-2 rounded-full ${
-                            isDone
-                              ? 'bg-emerald-500'
-                              : isCurrent
-                              ? 'bg-[#2562eb]'
-                              : 'bg-slate-300'
-                          }`}
-                        />
-                      </div>
-
-                      <div className="space-y-1 min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-bold text-sm text-[#0f2342] tabular-nums">
-                            {stop.time}
-                          </span>
-                          <TaskTypeBadge type={stop.type} />
-                          <span className="font-semibold text-xs text-[#0f2342] tabular-nums">
-                            {stop.orderId}
-                          </span>
-                          <span className="text-xs text-[#475569]">· {stop.customerName}</span>
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <TaskTypeBadge type={stop.jenis_tugas} />
+                            <span className="font-bold text-sm text-[#0f2342]">
+                              {stop.nama_pelanggan}
+                            </span>
+                          </div>
+                          <p className="text-xs text-[#475569]">{stop.alamat}</p>
                         </div>
-                        <p className="text-xs text-[#0f2342]">{stop.address}</p>
-                        <p className="text-xs text-[#64748b] tabular-nums">
-                          {stop.distance} · Estimasi {stop.eta} ·{' '}
-                          {isDone ? 'Selesai' : isCurrent ? 'Titik aktif' : 'Menunggu giliran'}
-                        </p>
                       </div>
-                    </div>
 
-                    <div className="flex items-center gap-2 shrink-0 sm:self-center">
-                      <button
-                        type="button"
-                        onClick={() => handleSelectTask(stop, 'TUGAS')}
-                        className={`inline-flex items-center justify-center gap-1.5 text-xs font-semibold h-10 px-4 rounded-lg transition duration-150 ease-out cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2562eb]/30 active:scale-[0.98] whitespace-nowrap ${
-                          isDone
-                            ? 'bg-white border border-[#e2e8f0] text-[#475569] hover:bg-slate-100'
-                            : 'bg-[#2562eb] hover:bg-[#1d4ed8] text-white shadow-sm'
-                        }`}
-                      >
-                        <span>{isDone ? 'Lihat Tugas' : 'Proses Pemberhentian'}</span>
-                        <ArrowRight size={13} weight="bold" aria-hidden="true" />
-                      </button>
-                    </div>
-                  </li>
-                );
-              })}
-            </ol>
-          </section>
-        </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleSelectTask(stop, 'RUTE')}
+                          className={`border text-xs font-semibold h-9 px-3 rounded-lg cursor-pointer active:scale-[0.98] ${
+                            isCurrent
+                              ? 'bg-[#eef4ff] border-[#c7dafc] text-[#1d56d8]'
+                              : 'bg-white border-[#cbd5e1] hover:bg-slate-100 text-[#0f2342]'
+                          }`}
+                        >
+                          {isCurrent ? 'Titik Aktif' : 'Fokus Peta'}
+                        </button>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ol>
+            </section>
+          </div>
+        ) : (
+          <div className="bg-white border border-[#dce5f0] rounded-2xl p-8 text-center space-y-3 shadow-[var(--shadow-card)]">
+            <MapTrifold size={32} weight="duotone" className="text-[#1d56d8] mx-auto" aria-hidden="true" />
+            <p className="text-sm font-bold text-[#0f2342]">Belum ada titik rute hari ini</p>
+          </div>
+        )
       )}
 
       {/* =========================================================================
           PROFIL KURIR
       ========================================================================== */}
       {!isDoneView && kurirTab === 'PROFIL' && (
-        <div className="bg-white border border-[#dce5f0] rounded-2xl p-4 sm:p-6 shadow-sm max-w-xl space-y-5">
+        <div className="animate-enter bg-white border border-[#dce5f0] rounded-2xl p-5 sm:p-6 shadow-[var(--shadow-card)] max-w-xl space-y-5">
           <div className="flex items-center gap-4 pb-4 border-b border-[#e2e8f0]">
-            <div className="size-14 rounded-full bg-[#0f2342] text-white font-bold flex items-center justify-center text-lg shrink-0">
-              KR
+            <div className="size-12 rounded-xl bg-[#0f2342] text-white font-bold flex items-center justify-center text-base shrink-0">
+              {kurirDisplayName.charAt(0).toUpperCase()}
             </div>
-            <div>
-              <h2 className="font-bold text-[#0f2342] text-lg">Kurniawan R.</h2>
-              <p className="text-xs text-[#64748b] tabular-nums">Kurir Senior · ID: KR-04</p>
+            <div className="min-w-0">
+              <h2 className="font-bold text-[#0f2342] text-base truncate">
+                {kurirDisplayName}
+              </h2>
+              <p className="font-mono text-xs text-[#64748b] truncate">
+                {currentUser?.email && currentUser.email !== kurirDisplayName
+                  ? `${currentUser.email} · ID: ${currentUser?.user_id || '-'}`
+                  : `ID: ${currentUser?.user_id || '-'}`}
+              </p>
             </div>
           </div>
 
           <div className="divide-y divide-[#e2e8f0] text-xs sm:text-sm">
+            <div className="flex justify-between items-center gap-4 py-3">
+              <span className="text-[#64748b]">Status Kerja Saat Ini</span>
+              <button
+                type="button"
+                disabled={isTogglingActive}
+                onClick={() => void handleToggleActiveStatus()}
+                className={`px-3 py-1 rounded-lg text-xs font-bold border cursor-pointer active:scale-[0.98] ${
+                  kurirIsActive
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    : 'bg-slate-100 border-slate-300 text-slate-700'
+                }`}
+              >
+                {kurirIsActive ? 'Aktif Bekerja (Klik untuk Nonaktif)' : 'Nonaktif (Klik untuk Aktif)'}
+              </button>
+            </div>
             <div className="flex justify-between gap-4 py-3">
-              <span className="text-[#64748b]">Armada Motor</span>
-              <span className="font-semibold text-[#0f2342] tabular-nums">
-                Honda Vario (B 4321 KZA)
+              <span className="text-[#64748b]">Tugas Hari Ini</span>
+              <span className="font-bold text-[#0f2342] tabular-nums">
+                {totalCount} tugas ({activeCount} aktif · {completedCount} selesai)
               </span>
             </div>
-            <div className="flex justify-between gap-4 py-3">
-              <span className="text-[#64748b]">Area Tugas</span>
-              <span className="font-semibold text-[#0f2342]">Bandung Kota & Sekitarnya</span>
-            </div>
-            <div className="flex justify-between gap-4 py-3">
-              <span className="text-[#64748b]">Performa Bulan Ini</span>
-              <span className="font-bold text-[#2562eb] tabular-nums">142 Pengantaran Selesai</span>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 py-3">
+              <span className="text-[#64748b] shrink-0">Outlet Asal</span>
+              <div className="flex items-center justify-between sm:justify-end gap-2.5 min-w-0">
+                <span className="font-medium text-[#0f2342] truncate">
+                  {OUTLET_INFO.shortAddress}
+                </span>
+                <a
+                  href={buildGoogleMapsDirectionsUrl(OUTLET_INFO.lat, OUTLET_INFO.lng, OUTLET_INFO.fullAddress)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#1d56d8] hover:underline shrink-0"
+                >
+                  <span>Buka Maps</span>
+                  <ArrowUpRight size={13} weight="bold" aria-hidden="true" />
+                </a>
+              </div>
             </div>
           </div>
 
-          <div className="pt-4 border-t border-[#e2e8f0] flex flex-wrap items-center justify-between gap-3">
-            {currentUser ? (
-              <button
-                type="button"
-                disabled={isLoggingOut}
-                onClick={handleLogout}
-                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-[44px] px-4 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-semibold transition duration-150 ease-out cursor-pointer active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2562eb]/30 whitespace-nowrap disabled:opacity-60 disabled:cursor-not-allowed"
-              >
-                <SignOut size={16} weight="bold" aria-hidden="true" />
-                <span>{isLoggingOut ? 'Keluar...' : 'Keluar dari Akun'}</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => router.push('/login')}
-                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-[44px] px-4 rounded-lg bg-[#2562eb] hover:bg-[#1d4ed8] text-white text-xs font-semibold transition duration-150 ease-out cursor-pointer active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2562eb]/30 whitespace-nowrap"
-              >
-                <SignIn size={16} weight="bold" aria-hidden="true" />
-                <span>Masuk ke Akun</span>
-              </button>
-            )}
+          <div className="pt-4 border-t border-[#e2e8f0]">
+            <button
+              type="button"
+              disabled={isLoggingOut}
+              onClick={handleLogout}
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-[44px] px-4 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-semibold cursor-pointer active:scale-[0.98] disabled:opacity-60"
+            >
+              <SignOut size={16} weight="bold" aria-hidden="true" />
+              <span>{isLoggingOut ? 'Keluar...' : 'Keluar dari Akun'}</span>
+            </button>
           </div>
         </div>
       )}

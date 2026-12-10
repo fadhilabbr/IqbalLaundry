@@ -3,29 +3,29 @@ export default function Loading() {
     <div
       role="status"
       aria-live="polite"
-      className="min-h-[100dvh] flex flex-col bg-[#f5f8fc] pb-[calc(4.5rem+env(safe-area-inset-bottom))] md:pb-0"
+      className="min-h-[100dvh] flex flex-col canvas-texture pb-[calc(4.75rem+env(safe-area-inset-bottom))] md:pb-0"
     >
       <span className="sr-only">Memuat halaman Iqbal Laundry...</span>
 
       {/* Main Portal Shell Skeleton */}
-      <main className="flex-1 w-full flex flex-col md:flex-row md:items-start bg-[#f5f8fc]">
+      <main className="flex-1 w-full flex flex-col md:flex-row md:items-start">
         {/* Sidebar Skeleton */}
-        <aside className="fixed bottom-0 left-0 right-0 z-40 bg-white/95 border-t border-[#e2e8f0] px-2 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] md:sticky md:top-0 md:bottom-auto md:left-auto md:right-auto md:z-20 w-full md:w-60 md:h-[100dvh] md:overflow-y-auto shrink-0 md:border-t-0 md:border-r md:bg-white md:p-4 md:pt-6 md:flex md:flex-col md:gap-4">
+        <aside className="fixed bottom-0 left-0 right-0 z-40 bg-white/95 border-t border-[#e2e8f0] px-2 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] md:sticky md:top-0 md:bottom-auto md:left-auto md:right-auto md:z-20 w-full md:w-64 md:h-[100dvh] md:overflow-y-auto shrink-0 md:border-t-0 md:border-r md:bg-white md:p-4 md:pt-5 md:flex md:flex-col md:gap-4">
           <div className="hidden md:flex items-center gap-2.5 pb-3 border-b border-[#e2e8f0]">
-            <div className="w-8 h-8 rounded-lg bg-blue-100 animate-pulse shrink-0" />
+            <div className="w-8 h-8 rounded-lg bg-[#eef4ff] animate-pulse shrink-0" />
             <div className="space-y-1.5">
               <div className="h-4 w-28 rounded bg-slate-200 animate-pulse" />
               <div className="h-3 w-32 rounded bg-slate-100 animate-pulse" />
             </div>
           </div>
           <div className="grid grid-cols-4 gap-1.5 md:flex md:flex-col md:gap-2">
-            <div className="h-11 w-full rounded-lg bg-blue-100/80 animate-pulse" />
+            <div className="h-11 w-full rounded-lg bg-[#eef4ff] animate-pulse" />
             <div className="h-11 w-full rounded-lg bg-slate-200/70 animate-pulse" />
             <div className="h-11 w-full rounded-lg bg-slate-200/70 animate-pulse" />
             <div className="h-11 w-full rounded-lg bg-slate-200/70 md:hidden animate-pulse" />
           </div>
           <div className="hidden md:block mt-auto pt-3 border-t border-[#e2e8f0]">
-            <div className="h-10 w-full rounded-lg bg-blue-100/80 animate-pulse" />
+            <div className="h-10 w-full rounded-lg bg-[#eef4ff] animate-pulse" />
           </div>
         </aside>
 
@@ -51,10 +51,10 @@ export default function Loading() {
             </div>
           </div>
 
-          <div className="bg-white border border-[#dce5f0] rounded-2xl p-4 sm:p-6 shadow-[0_1px_3px_rgba(15,35,66,0.06)] space-y-4">
+          <div className="bg-white border border-[#dce5f0] rounded-2xl p-4 sm:p-6 shadow-[var(--shadow-card)] space-y-4">
             <div className="flex items-center justify-between gap-4">
               <div className="h-5 w-44 rounded bg-slate-200 animate-pulse" />
-              <div className="h-9 w-28 rounded-lg bg-blue-100/80 animate-pulse" />
+              <div className="h-9 w-28 rounded-lg bg-[#eef4ff] animate-pulse" />
             </div>
             <div className="space-y-3 pt-2">
               <div className="h-14 w-full rounded-xl bg-slate-100 animate-pulse" />
