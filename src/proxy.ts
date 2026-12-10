@@ -2,54 +2,40 @@ import { NextRequest, NextResponse } from 'next/server';
 import {
   getRequiredRoleForPath,
   getRouteForRole,
-  getSessionCookieOptions,
-  SESSION_COOKIE_NAME,
-  verifySessionToken,
-} from '@/lib/session';
+  isBackendRole,
+} from '@/lib/auth';
 
 export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
-  const rawToken = request.cookies.get(SESSION_COOKIE_NAME)?.value;
-  const session = verifySessionToken(rawToken);
-  const hasInvalidCookie = Boolean(rawToken && !session);
-
-  const finalize = (response: NextResponse): NextResponse => {
-    if (hasInvalidCookie) {
-      response.cookies.set(SESSION_COOKIE_NAME, '', {
-        ...getSessionCookieOptions(false),
-        maxAge: 0,
-      });
-    }
-    return response;
-  };
-
-  if (pathname === '/login' || pathname.startsWith('/login/')) {
-    if (session) {
-      return finalize(NextResponse.redirect(new URL(getRouteForRole(session.role), request.url)));
-    }
-    return finalize(NextResponse.next());
-  }
+  const roleCookie = request.cookies.get('role')?.value;
+  const hasTokenCookie = Boolean(
+    request.cookies.get('access_token')?.value ||
+      request.cookies.get('refresh_token')?.value
+  );
 
   const requiredRole = getRequiredRoleForPath(pathname);
-  if (requiredRole) {
-    if (!session) {
-      const loginUrl = new URL('/login', request.url);
-      loginUrl.searchParams.set('from', pathname);
-      loginUrl.searchParams.set('auth_notice', 'login_required');
-      return finalize(NextResponse.redirect(loginUrl));
+
+  if (isBackendRole(roleCookie) && hasTokenCookie) {
+    if (pathname === '/login' || pathname.startsWith('/login/')) {
+      return NextResponse.redirect(
+        new URL(getRouteForRole(roleCookie), request.url)
+      );
     }
 
-    if (session.role !== requiredRole) {
-      const portalUrl = new URL(getRouteForRole(session.role), request.url);
+    if (requiredRole && roleCookie !== requiredRole) {
+      const portalUrl = new URL(getRouteForRole(roleCookie), request.url);
       portalUrl.searchParams.set('auth_notice', 'forbidden');
       portalUrl.searchParams.set('denied', pathname);
-      return finalize(NextResponse.redirect(portalUrl));
+      return NextResponse.redirect(portalUrl);
     }
-
-    return finalize(NextResponse.next());
+  } else if (requiredRole) {
+    const loginUrl = new URL('/login', request.url);
+    loginUrl.searchParams.set('from', pathname);
+    loginUrl.searchParams.set('auth_notice', 'login_required');
+    return NextResponse.redirect(loginUrl);
   }
 
-  return finalize(NextResponse.next());
+  return NextResponse.next();
 }
 
 export const config = {

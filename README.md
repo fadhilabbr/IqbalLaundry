@@ -1,27 +1,48 @@
 # ✦ Iqbal Laundry
 
-Aplikasi web **Iqbal Laundry** dibangun menggunakan **Next.js 16 (App Router + Turbopack)**, **React 19**, **TypeScript**, dan **Tailwind CSS v4**. Aplikasi ini menyediakan alur pemesanan laundry antar-jemput, pelacakan status real-time, portal member, portal kurir, dan panel admin dengan persistensi data lokal (`localStorage`).
+Aplikasi web frontend **Iqbal Laundry** dibangun menggunakan **Next.js 16 (App Router + Turbopack + React Compiler)**, **React 19**, **TypeScript**, **Tailwind CSS v4**, serta **React Hook Form + Zod v4**.
 
-## Rute Halaman
+Seluruh persistensi data aplikasi berada pada **REST API Backend (`/api/v1`)** yang diakses melalui `NEXT_PUBLIC_API_URL` menggunakan cookie autentikasi (`credentials: 'include'`) serta integrasi pembayaran **Midtrans Snap** dan **Tunai/COD**. Penyimpanan browser (`localStorage` / `sessionStorage` pada key `iqbal_laundry_auth_user`) hanya dipakai sebagai cache profil sesi UI klien sesuai pilihan *Ingat saya* (`remember_me`).
 
-| Rute | Deskripsi |
-| :--- | :--- |
-| `/dashboard` | Portal Pelanggan Tamu — pemesanan 5 tahap (Pilih Layanan → Data Pesanan → Alamat & Estimasi → Pembayaran QRIS/Transfer/COD → Lacak Status 5 Tahap). |
-| `/member` | Portal Member — login & registrasi member, riwayat transaksi, unduh ringkasan invoice, voucher promo (`WELCOME10`, `HEMAT5`), dan poin loyalitas. |
-| `/kurir` | Portal Kurir — jadwal jemput & antar, detail tugas & kontak pelanggan, pratinjau rute, dan konfirmasi berat timbangan aktual. |
-| `/admin` | Admin Panel — kelola order masuk & status real-time, CRUD katalog layanan & tarif, pengaturan tarif ongkos kirim per zona, dan laporan performa usaha. |
-| `/login` | Halaman Login multi-peran dilengkapi pengisian cepat kredensial akun dummy dan pengalihan otomatis sesuai peran. |
-| `/` | Mengarahkan otomatis ke `/dashboard`. |
+## Rute Halaman & Fitur
 
-## Kredensial Akun Dummy
+| Rute | Role | Deskripsi |
+| :--- | :--- | :--- |
+| `/` | Publik | Mengarahkan otomatis ke `/dashboard`. |
+| `/dashboard` | Publik / Tamu & Member | Portal Pelanggan — melihat katalog layanan dari backend (`GET /layanan`), pemesanan antar-jemput dengan alamat & koordinat Google Maps, pilihan pembayaran online (**Midtrans Snap**) atau **Tunai/COD**, serta pelacakan status pesanan tamu (`POST /pesanan/lacak`). |
+| `/login` | Publik | Halaman masuk menggunakan email & password dengan opsi *Ingat saya*, tab pendaftaran member baru (`/login?mode=register`), dan pengalihan otomatis sesuai peran (`admin`, `kurir`, `user`). |
+| `/member` | `user` | Portal Member — ringkasan beranda, riwayat pesanan & cetak/simpan invoice, daftar voucher aktif dari backend, serta pembaruan profil & koordinat alamat Google Maps. |
+| `/kurir` | `kurir` | Portal Kurir — jadwal & daftar tugas harian, pratinjau rute Google Maps, toggle status aktif siaga, pembaruan status pesanan (`dijemput`, `sedang_diantar`, `selesai`) beserta catatan dan unggah foto bukti, serta profil kurir. |
+| `/admin` | `admin` | Admin Panel — kelola order masuk (filter status, paginasi, penugasan kurir jemput/antar, pembaruan status, konfirmasi pembayaran kasir `tunai_counter`/`cod`), CRUD katalog layanan & tarif, pencatatan pengeluaran & ringkasan logistik bulanan, serta laporan keuangan bulanan. |
 
-| Role | Username / No. WA | Password | Rute Tujuan |
-| :--- | :--- | :--- | :--- |
-| **Admin** | `admin` / `081200000001` | `admin123` | `/admin` |
-| **Kurir** | `kurir` / `081200000002` | `kurir123` | `/kurir` |
-| **Member** | `member` / `081234567890` | `member123` | `/member` |
+## Arsitektur Autentikasi & Integrasi API
+
+- **HTTP Client (`src/lib/api/client.ts`)**: Semua permintaan ke backend diarahkan ke `${NEXT_PUBLIC_API_URL}/api/v1` dengan `credentials: 'include'` agar cookie `access_token`, `refresh_token`, dan `role` terkirim otomatis.
+- **Auto Refresh Token**: Ketika respons mengembalikan `401 Unauthorized`, wrapper secara otomatis mencoba memperbarui sesi melalui `POST /api/v1/auth/refresh` menggunakan mekanisme antrean tunggal (*single-flight*) agar tidak memicu refresh ganda, lalu mengulang request awal sebelum memicu handler sesi berakhir.
+- **Proteksi Rute Dua Lapis**:
+  1. `src/proxy.ts` — memeriksa cookie `role` serta keberadaan token di layer proxy Next.js 16 untuk mengarahkan pengguna ke `/login` atau portal sesuai perannya.
+  2. `src/components/providers/RoleGuard.tsx` — melakukan verifikasi status sesi dan role di sisi klien sebelum merender halaman terproteksi (`/member`, `/kurir`, `/admin`).
+- **Modul API (`src/lib/api/`)**: Terorganisasi per domain: `auth`, `layanan`, `pesanan`, `transaksi`, `kurir`, `pelanggan`, `voucher`, `pengeluaran`, dan `laporan`.
+
+## Konfigurasi Environment
+
+Salin [`.env.example`](./.env.example) menjadi `.env.local`, lalu sesuaikan nilainya:
+
+```bash
+cp .env.example .env.local
+```
+
+| Variabel | Keterangan | Default |
+| :--- | :--- | :--- |
+| `NEXT_PUBLIC_API_URL` | Base URL server REST API backend | `http://localhost:8080` |
+| `NEXT_PUBLIC_MIDTRANS_CLIENT_KEY` | Client Key Midtrans (opsional untuk popup `window.snap.pay`; jika dikosongkan, pembayaran otomatis fallback membuka `snap_url` di tab baru) | *(kosong)* |
+| `NEXT_PUBLIC_MIDTRANS_SNAP_URL` | URL skrip Snap.js Midtrans (Sandbox/Production) | `https://app.sandbox.midtrans.com/snap/snap.js` |
+
+> **Catatan Akun Pengguna:** Akun dengan peran `admin`, `kurir`, dan `user` mengikuti data pengguna yang tersedia pada database/seed backend. Akun member baru (`user`) juga dapat didaftarkan langsung melalui halaman `/login?mode=register`.
 
 ## Menjalankan Secara Lokal
+
+Pastikan server backend sudah berjalan pada alamat yang diatur di `NEXT_PUBLIC_API_URL`, lalu jalankan:
 
 ```bash
 npm install
@@ -41,9 +62,10 @@ npm run start
 ## Deploy ke Vercel
 
 1. Push repositori ini ke GitHub/GitLab/Bitbucket.
-2. Impor proyek di [Vercel Dashboard](https://vercel.com/new).
-3. Preset framework akan terdeteksi otomatis sebagai **Next.js** dengan perintah build `npm run build` — klik **Deploy**.
+2. Impor proyek di [Vercel Dashboard](https://vercel.com/new) (preset framework akan terdeteksi otomatis sebagai **Next.js** dengan perintah build `npm run build`).
+3. Atur Environment Variables (`NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_MIDTRANS_CLIENT_KEY`, dan `NEXT_PUBLIC_MIDTRANS_SNAP_URL`) di **Project Settings → Environment Variables**.
+4. Klik **Deploy**.
 
-## Dokumentasi API
+## Catatan Dokumentasi API
 
-Spesifikasi lengkap draft kontrak API untuk integrasi dan diskusi dengan tim Backend tersedia di [API_CONTRACT.md](./API_CONTRACT.md).
+Dokumen [API_CONTRACT.md](./API_CONTRACT.md) merupakan draft awal diskusi kontrak API sebelum integrasi final. Implementasi endpoint dan struktur payload aktual yang dikonsumsi oleh frontend mengacu pada modul-modul di direktori [`src/lib/api/`](./src/lib/api).

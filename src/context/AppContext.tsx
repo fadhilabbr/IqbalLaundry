@@ -1,136 +1,90 @@
 'use client';
 
-import React, { createContext, useContext, useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
+import { usePathname, useRouter } from 'next/navigation';
 import {
-  Role,
-  MemberTab,
-  KurirTab,
   AdminTab,
+  AuthLoginResponse,
+  AuthUser,
+  BackendRole,
+  GuestView,
+  KurirTab,
+  Layanan,
+  MemberTab,
+  Role,
   ToastMessage,
-  Service,
-  Order,
-  OrderStatus,
-  CourierTask,
-  Voucher,
-  DeliveryZone,
-  ReportStats,
 } from '@/types';
 import {
-  initialServices,
-  initialOrders,
-  initialCourierTasks,
-  initialVouchers,
-  initialDeliveryZones,
-  initialReportStats,
-} from '@/lib/data';
-import { PublicUserAccount, DUMMY_ACCOUNTS } from '@/lib/auth';
+  loginAccount,
+  logoutAccount,
+  registerAccount,
+  RegisterRequest,
+} from '@/lib/api/auth.api';
+import { ApiError, setUnauthorizedHandler } from '@/lib/api/client';
+import { getKurirTugasHariIni } from '@/lib/api/kurir.api';
+import { getPelangganMe } from '@/lib/api/pelanggan.api';
+import { getPesananList } from '@/lib/api/pesanan.api';
+import { isBackendRole } from '@/lib/auth';
+import {
+  adminTabToParam,
+  guestViewToParam,
+  kurirTabToParam,
+  memberTabToParam,
+  parseAdminTabParam,
+  parseGuestViewParam,
+  parseKurirTabParam,
+  parseMemberTabParam,
+  syncQueryParam,
+} from '@/lib/urlState';
 
-const STORAGE_KEY = 'iqbal_laundry_v1';
-
-interface PersistedState {
-  services: Service[];
-  orders: Order[];
-  courierTasks: CourierTask[];
-  deliveryZones: DeliveryZone[];
-}
+const AUTH_USER_STORAGE_KEY = 'iqbal_laundry_auth_user';
 
 export interface AuthActionResult {
   success: boolean;
   error?: string;
-  user?: PublicUserAccount;
-}
-
-interface SessionResponse {
-  authenticated: boolean;
-  role: Role;
-  user: PublicUserAccount | null;
-}
-
-interface LoginResponse {
-  success: boolean;
-  error?: string;
-  user?: PublicUserAccount;
-}
-
-function sanitizePublicUser(raw: unknown): PublicUserAccount | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const candidate = raw as Partial<PublicUserAccount>;
-  if (
-    typeof candidate.username !== 'string' ||
-    typeof candidate.name !== 'string' ||
-    typeof candidate.role !== 'string' ||
-    typeof candidate.roleLabel !== 'string' ||
-    typeof candidate.description !== 'string'
-  ) {
-    return null;
-  }
-  return {
-    username: candidate.username,
-    phone: typeof candidate.phone === 'string' ? candidate.phone : undefined,
-    name: candidate.name,
-    role: candidate.role,
-    roleLabel: candidate.roleLabel,
-    description: candidate.description,
-  };
+  user?: AuthUser;
 }
 
 interface AppContextType {
   role: Role;
-  setRole: (role: Role) => void;
-
-  // Auth User
-  currentUser: PublicUserAccount | null;
+  currentUser: AuthUser | null;
   authReady: boolean;
-  login: (identity: string, password: string, rememberMe?: boolean) => Promise<AuthActionResult>;
+  isLoggingOut: boolean;
+  setCurrentUser: React.Dispatch<React.SetStateAction<AuthUser | null>>;
+  login: (
+    email: string,
+    password: string,
+    rememberMe?: boolean
+  ) => Promise<AuthActionResult>;
+  register: (payload: RegisterRequest) => Promise<AuthActionResult>;
   logout: () => Promise<void>;
-  loginAsDemo: (targetRole: Role) => Promise<AuthActionResult>;
 
-  // Toasts
   toasts: ToastMessage[];
   showToast: (message: string, type?: ToastMessage['type']) => void;
   dismissToast: (id: string) => void;
 
-  // Services
-  services: Service[];
-  addService: (service: Omit<Service, 'id'>) => void;
-  updateService: (id: string, updated: Partial<Service>) => void;
-  deleteService: (id: string) => void;
+  guestView: GuestView;
+  setGuestView: (view: GuestView) => void;
+  guestSelectedService: Layanan | null;
+  setGuestSelectedService: (service: Layanan | null) => void;
 
-  // Orders
-  orders: Order[];
-  activeOrderId: string;
-  setActiveOrderId: (id: string) => void;
-  createOrder: (orderData: Partial<Order>) => Order;
-  updateOrderStatus: (orderId: string, newStatus: OrderStatus) => void;
-  confirmPayment: (orderId: string, method?: Order['paymentMethod'], proofUrl?: string) => void;
-
-  // Courier Tasks
-  courierTasks: CourierTask[];
-  activeTaskId: string;
-  setActiveTaskId: (id: string) => void;
-  updateTaskStatus: (taskId: string, status: CourierTask['status'], realWeight?: number) => void;
-
-  // Vouchers & Zones
-  vouchers: Voucher[];
-  deliveryZones: DeliveryZone[];
-  updateZoneFee: (id: string, fee: number) => void;
-
-  // Reports
-  reportStats: ReportStats;
-
-  // Navigation state controllers
-  guestStep: number;
-  setGuestStep: (step: number) => void;
-  guestSelectedService: Service | null;
-  setGuestSelectedService: (s: Service | null) => void;
+  preselectedVoucherId: string;
+  setPreselectedVoucherId: (id: string) => void;
 
   memberTab: MemberTab;
   setMemberTab: (tab: MemberTab) => void;
-  selectedHistoryOrder: Order | null;
-  setSelectedHistoryOrder: (order: Order | null) => void;
 
   kurirTab: KurirTab;
   setKurirTab: (tab: KurirTab) => void;
+  kurirIsActive: boolean;
+  setKurirIsActive: (active: boolean) => void;
 
   adminTab: AdminTab;
   setAdminTab: (tab: AdminTab) => void;
@@ -138,154 +92,220 @@ interface AppContextType {
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
 
+function toAuthUser(res: AuthLoginResponse, namaLengkap?: string, noTelp?: string): AuthUser {
+  const account = res.data?.account ?? null;
+  return {
+    user_id: res.user_id,
+    email: res.email,
+    role: res.role,
+    nama_lengkap: namaLengkap ?? account?.nama_lengkap,
+    no_telp: noTelp ?? account?.no_telp,
+    is_active: account?.is_active,
+    id_pelanggan: account?.id_pelanggan,
+    alamat: account?.alamat ?? null,
+    latitude: account?.latitude ?? null,
+    longitude: account?.longitude ?? null,
+    data: res.data,
+  };
+}
+
+function readRoleCookie(): BackendRole | null {
+  if (typeof document === 'undefined') return null;
+  const pairs = document.cookie ? document.cookie.split(';') : [];
+  for (const pair of pairs) {
+    const eqIndex = pair.indexOf('=');
+    if (eqIndex <= 0) continue;
+    const name = pair.slice(0, eqIndex).trim();
+    if (name !== 'role') continue;
+    const value = decodeURIComponent(pair.slice(eqIndex + 1).trim());
+    return isBackendRole(value) ? value : null;
+  }
+  return null;
+}
+
+function parseStoredAuthJson(raw: string | null): AuthUser | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<AuthUser>;
+    if (
+      typeof parsed.user_id !== 'string' ||
+      typeof parsed.email !== 'string' ||
+      !isBackendRole(parsed.role)
+    ) {
+      return null;
+    }
+    return parsed as AuthUser;
+  } catch {
+    return null;
+  }
+}
+
+function readStoredAuthUser(): { user: AuthUser | null; persistent: boolean } {
+  if (typeof window === 'undefined') return { user: null, persistent: true };
+  try {
+    const sessionUser = parseStoredAuthJson(
+      window.sessionStorage.getItem(AUTH_USER_STORAGE_KEY)
+    );
+    if (sessionUser) {
+      return { user: sessionUser, persistent: false };
+    }
+    const localUser = parseStoredAuthJson(
+      window.localStorage.getItem(AUTH_USER_STORAGE_KEY)
+    );
+    if (localUser) {
+      return { user: localUser, persistent: true };
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  return { user: null, persistent: true };
+}
+
+function writeStoredAuthUser(user: AuthUser | null, persistent: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (!user) {
+      window.sessionStorage.removeItem(AUTH_USER_STORAGE_KEY);
+      window.localStorage.removeItem(AUTH_USER_STORAGE_KEY);
+    } else if (persistent) {
+      window.localStorage.setItem(AUTH_USER_STORAGE_KEY, JSON.stringify(user));
+      window.sessionStorage.removeItem(AUTH_USER_STORAGE_KEY);
+    } else {
+      window.sessionStorage.setItem(AUTH_USER_STORAGE_KEY, JSON.stringify(user));
+      window.localStorage.removeItem(AUTH_USER_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage quota or restricted context errors
+  }
+}
+
 export function AppProvider({ children }: { children: React.ReactNode }) {
-  const [role, setRole] = useState<Role>('PELANGGAN_TAMU');
-  const [currentUser, setCurrentUser] = useState<PublicUserAccount | null>(null);
+  const pathname = usePathname();
+  const router = useRouter();
+
+  const [currentUser, setCurrentUserState] = useState<AuthUser | null>(null);
   const [authReady, setAuthReady] = useState<boolean>(false);
-  const [services, setServices] = useState<Service[]>(initialServices);
-  const [orders, setOrders] = useState<Order[]>(initialOrders);
-  const [activeOrderId, setActiveOrderId] = useState<string>('IL-1024');
-  const [courierTasks, setCourierTasks] = useState<CourierTask[]>(initialCourierTasks);
-  const [activeTaskId, setActiveTaskId] = useState<string>('tsk-1');
-  const [vouchers] = useState<Voucher[]>(initialVouchers);
-  const [deliveryZones, setDeliveryZones] = useState<DeliveryZone[]>(initialDeliveryZones);
+  const [isLoggingOut, setIsLoggingOut] = useState<boolean>(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
-  const isHydratedRef = useRef(false);
-  const sessionRequestVersionRef = useRef(0);
+  const [guestView, setGuestViewState] = useState<GuestView>('BERANDA');
+  const [guestSelectedService, setGuestSelectedService] = useState<Layanan | null>(null);
+  const [preselectedVoucherId, setPreselectedVoucherId] = useState<string>('');
+  const [memberTab, setMemberTabState] = useState<MemberTab>('BERANDA');
+  const [kurirTab, setKurirTabState] = useState<KurirTab>('JADWAL');
+  const [kurirIsActive, setKurirIsActiveState] = useState<boolean>(true);
+  const [adminTab, setAdminTabState] = useState<AdminTab>('ORDER_MASUK');
 
-  // Portal navigation states
-  const [guestStep, setGuestStep] = useState<number>(1);
-  const [guestSelectedService, setGuestSelectedService] = useState<Service | null>(initialServices[1]);
-  const [memberTab, setMemberTab] = useState<MemberTab>('BERANDA');
-  const [selectedHistoryOrder, setSelectedHistoryOrder] = useState<Order | null>(initialOrders[0]);
-  const [kurirTab, setKurirTab] = useState<KurirTab>('JADWAL');
-  const [adminTab, setAdminTab] = useState<AdminTab>('ORDER_MASUK');
+  const sessionVersionRef = useRef(0);
+  const persistSessionRef = useRef(true);
 
-  // Hydrate domain state (never auth/role/password) from localStorage on client mount
+  const setGuestView = useCallback(
+    (view: GuestView) => {
+      setGuestViewState(view);
+      if (pathname === '/dashboard') {
+        syncQueryParam('view', guestViewToParam(view), 'push');
+      }
+    },
+    [pathname]
+  );
+
+  const setMemberTab = useCallback(
+    (tab: MemberTab) => {
+      setMemberTabState(tab);
+      if (pathname === '/member') {
+        syncQueryParam('tab', memberTabToParam(tab), 'push');
+      }
+    },
+    [pathname]
+  );
+
+  const setKurirTab = useCallback(
+    (tab: KurirTab) => {
+      setKurirTabState(tab);
+      if (pathname === '/kurir') {
+        syncQueryParam('tab', kurirTabToParam(tab), 'push');
+      }
+    },
+    [pathname]
+  );
+
+  const setAdminTab = useCallback(
+    (tab: AdminTab) => {
+      setAdminTabState(tab);
+      if (pathname === '/admin') {
+        syncQueryParam('tab', adminTabToParam(tab), 'push');
+      }
+    },
+    [pathname]
+  );
+
   useEffect(() => {
+    if (typeof window === 'undefined') return;
+
+    const syncFromUrl = (allowHasil: boolean) => {
+      const params = new URLSearchParams(window.location.search);
+      if (pathname === '/dashboard') {
+        setGuestViewState(parseGuestViewParam(params.get('view'), { allowHasil }));
+      } else if (pathname === '/member') {
+        setMemberTabState(parseMemberTabParam(params.get('tab')));
+      } else if (pathname === '/kurir') {
+        setKurirTabState(parseKurirTabParam(params.get('tab')));
+      } else if (pathname === '/admin') {
+        setAdminTabState(parseAdminTabParam(params.get('tab')));
+      }
+    };
+
     let cancelled = false;
     Promise.resolve().then(() => {
-      if (cancelled) return;
-      try {
-        const raw = window.localStorage.getItem(STORAGE_KEY);
-        if (raw) {
-          const parsed = JSON.parse(raw) as Partial<PersistedState> & {
-            role?: unknown;
-            currentUser?: unknown;
-          };
-          if (Array.isArray(parsed.services) && parsed.services.length > 0) {
-            setServices(parsed.services);
-          }
-          if (Array.isArray(parsed.orders) && parsed.orders.length > 0) {
-            setOrders(parsed.orders);
-            setActiveOrderId(parsed.orders[0].id);
-            setSelectedHistoryOrder(parsed.orders[0]);
-          }
-          if (Array.isArray(parsed.courierTasks) && parsed.courierTasks.length > 0) {
-            setCourierTasks(parsed.courierTasks);
-          }
-          if (Array.isArray(parsed.deliveryZones) && parsed.deliveryZones.length > 0) {
-            setDeliveryZones(parsed.deliveryZones);
-          }
-          // Strip legacy auth fields if present in existing localStorage data
-          if ('role' in parsed || 'currentUser' in parsed) {
-            const sanitized: PersistedState = {
-              services:
-                Array.isArray(parsed.services) && parsed.services.length > 0
-                  ? parsed.services
-                  : initialServices,
-              orders:
-                Array.isArray(parsed.orders) && parsed.orders.length > 0
-                  ? parsed.orders
-                  : initialOrders,
-              courierTasks:
-                Array.isArray(parsed.courierTasks) && parsed.courierTasks.length > 0
-                  ? parsed.courierTasks
-                  : initialCourierTasks,
-              deliveryZones:
-                Array.isArray(parsed.deliveryZones) && parsed.deliveryZones.length > 0
-                  ? parsed.deliveryZones
-                  : initialDeliveryZones,
-            };
-            window.localStorage.setItem(STORAGE_KEY, JSON.stringify(sanitized));
-          }
-        }
-      } catch {
-        // Ignore storage access or malformed JSON errors
-      } finally {
-        isHydratedRef.current = true;
+      if (!cancelled) {
+        syncFromUrl(false);
+      }
+    });
+
+    const handlePopState = () => {
+      syncFromUrl(true);
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('popstate', handlePopState);
+    };
+  }, [pathname]);
+
+  useEffect(() => {
+    if (!isLoggingOut || pathname !== '/login') return;
+    let cancelled = false;
+    Promise.resolve().then(() => {
+      if (!cancelled) {
+        setIsLoggingOut(false);
       }
     });
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [isLoggingOut, pathname]);
 
-  // Sync authoritative auth session from HttpOnly cookie via server API on mount
-  useEffect(() => {
-    let cancelled = false;
-    const requestVersion = ++sessionRequestVersionRef.current;
+  const setCurrentUser: React.Dispatch<React.SetStateAction<AuthUser | null>> = useCallback(
+    (updater) => {
+      setCurrentUserState((prev) => {
+        const next = typeof updater === 'function' ? updater(prev) : updater;
+        writeStoredAuthUser(next, persistSessionRef.current);
+        return next;
+      });
+    },
+    []
+  );
 
-    const syncSession = async () => {
-      try {
-        const response = await fetch('/api/auth/session', {
-          method: 'GET',
-          cache: 'no-store',
-          credentials: 'same-origin',
-        });
-        if (cancelled || sessionRequestVersionRef.current !== requestVersion) return;
-
-        if (!response.ok) {
-          setCurrentUser(null);
-          setRole('PELANGGAN_TAMU');
-          return;
-        }
-
-        const data = (await response.json()) as Partial<SessionResponse>;
-        if (cancelled || sessionRequestVersionRef.current !== requestVersion) return;
-
-        const safeUser = data.authenticated ? sanitizePublicUser(data.user) : null;
-        if (safeUser) {
-          setCurrentUser(safeUser);
-          setRole(safeUser.role);
-        } else {
-          setCurrentUser(null);
-          setRole('PELANGGAN_TAMU');
-        }
-      } catch {
-        if (cancelled || sessionRequestVersionRef.current !== requestVersion) return;
-        setCurrentUser(null);
-        setRole('PELANGGAN_TAMU');
-      } finally {
-        if (!cancelled) {
-          setAuthReady(true);
-        }
-      }
-    };
-
-    void syncSession();
-
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  // Persist key domain state changes to localStorage (auth stays server-side in HttpOnly cookie)
-  useEffect(() => {
-    if (!isHydratedRef.current) return;
-    try {
-      const payload: PersistedState = {
-        services,
-        orders,
-        courierTasks,
-        deliveryZones,
-      };
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
-    } catch {
-      // Ignore quota or private-mode errors
-    }
-  }, [services, orders, courierTasks, deliveryZones]);
+  const setKurirIsActive = useCallback(
+    (active: boolean) => {
+      setKurirIsActiveState(active);
+      setCurrentUser((prev) =>
+        prev && prev.role === 'kurir' ? { ...prev, is_active: active } : prev
+      );
+    },
+    [setCurrentUser]
+  );
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -297,313 +317,242 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setToasts((prev) => [...prev, { id, message, type }]);
       setTimeout(() => {
         setToasts((prev) => prev.filter((t) => t.id !== id));
-      }, 3500);
+      }, 3800);
     },
     []
   );
 
-  // Compute live report metrics combining baseline historical totals with live order updates
-  const reportStats = useMemo<ReportStats>(() => {
-    const initialRevenue = initialOrders.reduce((acc, o) => acc + o.total, 0);
-    const currentRevenue = orders.reduce((acc, o) => acc + o.total, 0);
-    const initialCompleted = initialOrders.filter((o) => o.status === 'SELESAI').length;
-    const currentCompleted = orders.filter((o) => o.status === 'SELESAI').length;
-
-    const ordersCount = Math.max(1, initialReportStats.ordersCount + (orders.length - initialOrders.length));
-    const revenue = Math.max(0, initialReportStats.revenue + (currentRevenue - initialRevenue));
-    const completedCount = Math.max(0, initialReportStats.completedCount + (currentCompleted - initialCompleted));
-    const averageOrderValue = Math.round(revenue / ordersCount);
-
-    return {
-      ordersCount,
-      revenue,
-      completedCount,
-      averageOrderValue,
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      sessionVersionRef.current += 1;
+      setCurrentUser(null);
+    });
+    return () => {
+      setUnauthorizedHandler(null);
     };
-  }, [orders]);
+  }, [setCurrentUser]);
 
-  // Login handler (sets signed HttpOnly session cookie via API)
+  // Verify stored session (or cookie-backed session in a new tab) against backend
+  useEffect(() => {
+    let cancelled = false;
+    const version = ++sessionVersionRef.current;
+
+    const verifySession = async () => {
+      const { user: stored, persistent } = readStoredAuthUser();
+      const cookieRole = readRoleCookie();
+      persistSessionRef.current = persistent;
+
+      if (!stored && !cookieRole) {
+        if (!cancelled) setAuthReady(true);
+        return;
+      }
+
+      const targetRole = cookieRole ?? stored?.role ?? null;
+      if (!targetRole) {
+        if (!cancelled) setAuthReady(true);
+        return;
+      }
+
+      const baseUser: AuthUser =
+        stored && stored.role === targetRole
+          ? stored
+          : {
+              user_id: '',
+              email:
+                targetRole === 'admin'
+                  ? 'Admin Panel'
+                  : targetRole === 'kurir'
+                  ? 'Kurir Operasional'
+                  : '',
+              role: targetRole,
+              nama_lengkap:
+                targetRole === 'admin'
+                  ? 'Admin Panel'
+                  : targetRole === 'kurir'
+                  ? 'Kurir Operasional'
+                  : undefined,
+            };
+
+      try {
+        if (targetRole === 'user') {
+          const profileRes = await getPelangganMe();
+          if (cancelled || sessionVersionRef.current !== version) return;
+          const profile = profileRes.data;
+          setCurrentUser({
+            ...baseUser,
+            id_pelanggan: profile.id_pelanggan,
+            nama_lengkap: profile.nama_lengkap,
+            email: profile.email,
+            no_telp: profile.no_telp,
+            alamat: profile.alamat,
+            latitude: profile.latitude,
+            longitude: profile.longitude,
+          });
+        } else if (targetRole === 'kurir') {
+          await getKurirTugasHariIni();
+          if (cancelled || sessionVersionRef.current !== version) return;
+          const activeFlag = baseUser.is_active ?? true;
+          setKurirIsActiveState(activeFlag);
+          setCurrentUser({ ...baseUser, is_active: activeFlag });
+        } else if (targetRole === 'admin') {
+          await getPesananList({ page: 1, limit: 1 });
+          if (cancelled || sessionVersionRef.current !== version) return;
+          setCurrentUser(baseUser);
+        }
+      } catch (err) {
+        if (cancelled || sessionVersionRef.current !== version) return;
+        if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+          void logoutAccount().catch(() => {});
+          setCurrentUser(null);
+        } else if (stored && stored.role === targetRole) {
+          // Preserve stored identity if backend is temporarily unreachable
+          setCurrentUser(stored);
+        } else {
+          setCurrentUser(null);
+        }
+      } finally {
+        if (!cancelled) {
+          setAuthReady(true);
+        }
+      }
+    };
+
+    void verifySession();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [setCurrentUser]);
+
   const login = useCallback(
     async (
-      identity: string,
+      email: string,
       password: string,
       rememberMe = true
     ): Promise<AuthActionResult> => {
-      sessionRequestVersionRef.current += 1;
+      sessionVersionRef.current += 1;
+      setIsLoggingOut(false);
+      persistSessionRef.current = rememberMe;
       try {
-        const response = await fetch('/api/auth/login', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'same-origin',
-          cache: 'no-store',
-          body: JSON.stringify({ identity, password, rememberMe }),
+        const res = await loginAccount({
+          email: email.trim(),
+          password,
+          remember_me: rememberMe,
         });
+        let user = toAuthUser(res.data);
 
-        let data: Partial<LoginResponse> | null = null;
-        try {
-          data = (await response.json()) as Partial<LoginResponse>;
-        } catch {
-          data = null;
+        if (user.role === 'user') {
+          try {
+            const profileRes = await getPelangganMe();
+            const profile = profileRes.data;
+            user = {
+              ...user,
+              id_pelanggan: profile.id_pelanggan,
+              nama_lengkap: profile.nama_lengkap,
+              no_telp: profile.no_telp,
+              alamat: profile.alamat,
+              latitude: profile.latitude,
+              longitude: profile.longitude,
+            };
+          } catch {
+            // Account data from login response remains valid even if profile fetch fails
+          }
+        } else if (user.role === 'kurir') {
+          setKurirIsActiveState(user.is_active ?? true);
         }
 
-        const safeUser = data?.success ? sanitizePublicUser(data.user) : null;
-        if (!response.ok || !safeUser) {
-          return {
-            success: false,
-            error: data?.error || 'Username/nomor WhatsApp atau password salah.',
-          };
-        }
-
-        setCurrentUser(safeUser);
-        setRole(safeUser.role);
+        setCurrentUser(user);
         setAuthReady(true);
-        return { success: true, user: safeUser };
-      } catch {
-        return {
-          success: false,
-          error: 'Gagal menghubungi server autentikasi. Silakan coba lagi.',
-        };
+        return { success: true, user };
+      } catch (err) {
+        const message =
+          err instanceof ApiError
+            ? err.message
+            : 'Gagal menghubungi server autentikasi. Silakan coba lagi.';
+        return { success: false, error: message };
+      }
+    },
+    [setCurrentUser]
+  );
+
+  const register = useCallback(
+    async (payload: RegisterRequest): Promise<AuthActionResult> => {
+      sessionVersionRef.current += 1;
+      try {
+        const res = await registerAccount({
+          ...payload,
+          email: payload.email.trim(),
+          nama_lengkap: payload.nama_lengkap.trim(),
+          no_telp: payload.no_telp.trim(),
+        });
+        const user = res.data
+          ? toAuthUser(res.data, payload.nama_lengkap.trim(), payload.no_telp.trim())
+          : undefined;
+        return { success: true, user };
+      } catch (err) {
+        const message =
+          err instanceof ApiError
+            ? err.message
+            : 'Gagal mendaftarkan akun. Silakan coba lagi.';
+        return { success: false, error: message };
       }
     },
     []
   );
 
-  // Logout handler (clears HttpOnly session cookie via API)
   const logout = useCallback(async (): Promise<void> => {
-    sessionRequestVersionRef.current += 1;
+    sessionVersionRef.current += 1;
+    setIsLoggingOut(true);
     try {
-      await fetch('/api/auth/logout', {
-        method: 'POST',
-        credentials: 'same-origin',
-        cache: 'no-store',
-      });
+      await logoutAccount();
     } catch {
-      // Always reset client auth state even if network hiccups
+      // Clear client state even if backend cookie was already expired
     } finally {
       setCurrentUser(null);
-      setRole('PELANGGAN_TAMU');
-      setGuestStep(1);
+      setGuestViewState('BERANDA');
+      setGuestSelectedService(null);
+      setPreselectedVoucherId('');
+      setMemberTabState('BERANDA');
+      setKurirTabState('JADWAL');
+      setAdminTabState('ORDER_MASUK');
       setAuthReady(true);
       showToast('Anda telah keluar dari akun.', 'info');
+      if (pathname === '/login') {
+        setIsLoggingOut(false);
+      } else {
+        router.replace('/login');
+      }
     }
-  }, [showToast]);
+  }, [pathname, router, setCurrentUser, showToast]);
 
-  // Quick Demo Login (creates real signed HttpOnly cookie via /api/auth/login or clears via /api/auth/logout)
-  const loginAsDemo = useCallback(
-    async (targetRole: Role): Promise<AuthActionResult> => {
-      if (targetRole === 'PELANGGAN_TAMU') {
-        sessionRequestVersionRef.current += 1;
-        try {
-          await fetch('/api/auth/logout', {
-            method: 'POST',
-            credentials: 'same-origin',
-            cache: 'no-store',
-          });
-        } catch {
-          // Ignore network errors while switching to guest mode
-        } finally {
-          setCurrentUser(null);
-          setRole('PELANGGAN_TAMU');
-          setGuestStep(1);
-          setAuthReady(true);
-        }
-        return { success: true };
-      }
-
-      const account = DUMMY_ACCOUNTS.find((a) => a.role === targetRole);
-      if (!account) {
-        return { success: false, error: 'Akun demo tidak ditemukan.' };
-      }
-      return login(account.username, account.password, true);
-    },
-    [login]
-  );
-
-  // Add Service
-  const addService = (newService: Omit<Service, 'id'>) => {
-    const id = `srv-${Date.now()}`;
-    setServices((prev) => [...prev, { ...newService, id }]);
-  };
-
-  // Update Service
-  const updateService = (id: string, updated: Partial<Service>) => {
-    setServices((prev) =>
-      prev.map((s) => (s.id === id ? { ...s, ...updated } : s))
-    );
-  };
-
-  // Delete Service
-  const deleteService = (id: string) => {
-    setServices((prev) => prev.filter((s) => s.id !== id));
-  };
-
-  // Create Order
-  const createOrder = (orderData: Partial<Order>): Order => {
-    const newId = `IL-${Math.floor(1025 + Math.random() * 900)}`;
-    const fullOrder: Order = {
-      id: newId,
-      customerName: orderData.customerName || 'Pelanggan Baru',
-      phone: orderData.phone || '081234567890',
-      serviceId: orderData.serviceId || 'srv-2',
-      serviceName: orderData.serviceName || 'Cuci + setrika',
-      pricePerUnit: orderData.pricePerUnit || 9000,
-      weight: orderData.weight || 4,
-      unit: orderData.unit || 'kg',
-      notes: orderData.notes || '',
-      address: orderData.address || 'Jl. Soekarno Hatta No. 45',
-      landmark: orderData.landmark || '',
-      serviceTotal: (orderData.pricePerUnit || 9000) * (orderData.weight || 4),
-      deliveryFee: orderData.deliveryFee || 8000,
-      discount: orderData.discount || 0,
-      total:
-        (orderData.pricePerUnit || 9000) * (orderData.weight || 4) +
-        (orderData.deliveryFee || 8000) -
-        (orderData.discount || 0),
-      status: 'MENUNGGU_PEMBAYARAN',
-      paymentMethod: orderData.paymentMethod || 'QRIS',
-      paymentStatus: 'BELUM_BAYAR',
-      createdAt: 'Baru saja',
-      estimatedFinish: '2 hari lagi',
-      steps: [
-        { label: 'Dibuat', time: 'Baru saja', completed: true, current: false },
-        { label: 'Diterima', time: 'Menunggu pickup', completed: false, current: true },
-        { label: 'Dicuci', time: '-', completed: false, current: false },
-        { label: 'Selesai', time: '-', completed: false, current: false },
-        { label: 'Siap dikirim', time: '-', completed: false, current: false },
-      ],
-    };
-
-    setOrders((prev) => [fullOrder, ...prev]);
-    setActiveOrderId(newId);
-
-    const newTask: CourierTask = {
-      id: `tsk-${Date.now()}`,
-      time: '11.00',
-      type: 'Pickup',
-      orderId: newId,
-      customerName: fullOrder.customerName,
-      address: fullOrder.address,
-      phone: fullOrder.phone,
-      serviceName: fullOrder.serviceName,
-      weight: fullOrder.weight,
-      distance: '2.5 km',
-      eta: '10 menit',
-      status: 'PENDING',
-    };
-    setCourierTasks((prev) => [newTask, ...prev]);
-
-    return fullOrder;
-  };
-
-  // Update Order Status
-  const updateOrderStatus = (orderId: string, newStatus: OrderStatus) => {
-    setOrders((prev) =>
-      prev.map((ord) => {
-        if (ord.id !== orderId) return ord;
-
-        const updatedSteps = ord.steps.map((step) => {
-          if (newStatus === 'DITERIMA' && step.label === 'Diterima') {
-            return { ...step, completed: true, current: false };
-          }
-          if (newStatus === 'DICUCI') {
-            if (step.label === 'Diterima') return { ...step, completed: true, current: false };
-            if (step.label === 'Dicuci') return { ...step, completed: false, current: true };
-          }
-          if (newStatus === 'SIAP_DIKIRIM') {
-            if (step.label === 'Diterima' || step.label === 'Dicuci' || step.label === 'Selesai') {
-              return { ...step, completed: true, current: false };
-            }
-            if (step.label === 'Siap dikirim') return { ...step, completed: false, current: true };
-          }
-          if (newStatus === 'SELESAI') {
-            return { ...step, completed: true, current: false };
-          }
-          return step;
-        });
-
-        return { ...ord, status: newStatus, steps: updatedSteps };
-      })
-    );
-  };
-
-  // Confirm Payment
-  const confirmPayment = (orderId: string, method?: Order['paymentMethod'], proofUrl?: string) => {
-    setOrders((prev) =>
-      prev.map((ord) => {
-        if (ord.id !== orderId) return ord;
-        return {
-          ...ord,
-          paymentStatus: 'SUDAH_BAYAR',
-          status: 'DITERIMA',
-          paymentMethod: method || ord.paymentMethod,
-          paymentProofUrl: proofUrl || ord.paymentProofUrl || 'bukti-pembayaran-terverifikasi.jpg',
-        };
-      })
-    );
-  };
-
-  // Update Courier Task
-  const updateTaskStatus = (taskId: string, status: CourierTask['status'], realWeight?: number) => {
-    setCourierTasks((prev) =>
-      prev.map((t) => {
-        if (t.id !== taskId) return t;
-        return {
-          ...t,
-          status,
-          weight: realWeight !== undefined ? realWeight : t.weight,
-        };
-      })
-    );
-  };
-
-  // Update Delivery Zone Fee
-  const updateZoneFee = (id: string, fee: number) => {
-    setDeliveryZones((prev) =>
-      prev.map((z) => (z.id === id ? { ...z, fee } : z))
-    );
-  };
+  const role: Role = currentUser?.role ?? 'guest';
 
   return (
     <AppContext.Provider
       value={{
         role,
-        setRole,
         currentUser,
         authReady,
+        isLoggingOut,
+        setCurrentUser,
         login,
+        register,
         logout,
-        loginAsDemo,
         toasts,
         showToast,
         dismissToast,
-        services,
-        addService,
-        updateService,
-        deleteService,
-        orders,
-        activeOrderId,
-        setActiveOrderId,
-        createOrder,
-        updateOrderStatus,
-        confirmPayment,
-        courierTasks,
-        activeTaskId,
-        setActiveTaskId,
-        updateTaskStatus,
-        vouchers,
-        deliveryZones,
-        updateZoneFee,
-        reportStats,
-        guestStep,
-        setGuestStep,
+        guestView,
+        setGuestView,
         guestSelectedService,
         setGuestSelectedService,
+        preselectedVoucherId,
+        setPreselectedVoucherId,
         memberTab,
         setMemberTab,
-        selectedHistoryOrder,
-        setSelectedHistoryOrder,
         kurirTab,
         setKurirTab,
+        kurirIsActive,
+        setKurirIsActive,
         adminTab,
         setAdminTab,
       }}
