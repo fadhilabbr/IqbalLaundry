@@ -39,6 +39,8 @@ export type StatusPembayaran =
   | 'expired'
   | 'deny';
 
+export type PaymentMethodChoice = 'midtrans_online' | 'cod';
+
 export type PengeluaranKategori =
   | 'bensin_kurir'
   | 'tenaga_kurir'
@@ -150,15 +152,29 @@ export interface Voucher {
   tanggal_akhir: string;
 }
 
+export interface MidtransConfigResponse {
+  client_key: string;
+  is_production: boolean;
+  snap_js_url: string;
+}
+
+export interface CreateSnapRequest {
+  force_new?: boolean;
+  enabled_payments?: string[];
+}
+
 export interface TransaksiInfo {
   id_transaksi: string;
   id_pesanan?: string;
   nominal: string;
   metode_pembayaran?: string | null;
   status_pembayaran: StatusPembayaran;
+  midtrans_order_id?: string | null;
   snap_token?: string | null;
   snap_url?: string | null;
   waktu_bayar?: string | null;
+  created_at?: string;
+  updated_at?: string;
 }
 
 export interface PesananItem {

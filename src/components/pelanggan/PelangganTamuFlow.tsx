@@ -68,7 +68,6 @@ export default function PelangganTamuFlow({
           onSelectService={flow.setGuestSelectedService}
           onOpenTerms={() => flow.setIsTermsModalOpen(true)}
           onProceed={flow.handleProceedToDetails}
-          onNavigateStep={flow.setView}
         />
       )}
 
@@ -92,7 +91,6 @@ export default function PelangganTamuFlow({
           onBack={() => flow.setView('PILIH_LAYANAN')}
           onValidSubmit={flow.onDetailsValid}
           onInvalidSubmit={flow.onDetailsInvalid}
-          onNavigateStep={flow.setView}
         />
       )}
 
@@ -106,7 +104,6 @@ export default function PelangganTamuFlow({
           onDetectLocation={flow.handleDetectLocation}
           onBack={() => flow.setView('PESAN')}
           onValidSubmit={flow.onAddressValid}
-          onNavigateStep={flow.setView}
         />
       )}
 
@@ -125,7 +122,6 @@ export default function PelangganTamuFlow({
           isCreatingOrder={flow.isCreatingOrder}
           onBack={() => flow.setView('ALAMAT')}
           onConfirmCreate={() => void flow.handleCreateOrder()}
-          onNavigateStep={flow.setView}
         />
       )}
 
@@ -133,19 +129,21 @@ export default function PelangganTamuFlow({
         <OrderResultStep
           createdOrder={flow.createdOrder}
           trx={flow.trx}
+          paymentMethod={flow.paymentMethod}
           isMidtransOrder={flow.isMidtransOrder}
           effectivePayStatus={flow.effectivePayStatus}
           hasMidtransLink={flow.hasMidtransLink}
           settled={flow.settled}
           copiedKey={flow.copiedKey}
           isCheckingPayment={flow.isCheckingPayment}
+          isLaunchingMidtrans={flow.isLaunchingMidtrans}
           isTracking={flow.isTracking}
           isMemberEmbedded={flow.isMemberEmbedded}
           currentUser={flow.currentUser}
           onOrderCompletedGoToHistory={onOrderCompletedGoToHistory}
           onCopyOrderId={(id) => void flow.handleCopy(id, 'order-hasil', 'ID Pesanan')}
           onResetForNewOrder={flow.resetForNewOrder}
-          onPayWithMidtrans={flow.handlePayWithMidtrans}
+          onPayWithMidtrans={(forceNew) => void flow.handlePayWithMidtrans(forceNew)}
           onRefreshPaymentStatus={() => void flow.handleRefreshPaymentStatus()}
           onTrackCreatedOrderNow={() => void flow.handleTrackCreatedOrderNow()}
           onNavigateStep={flow.setView}
@@ -156,9 +154,13 @@ export default function PelangganTamuFlow({
         <OrderTrackView
           trackForm={flow.trackForm}
           isTracking={flow.isTracking}
+          isPayingTracked={flow.isPayingTracked}
+          isRefreshingTracked={flow.isRefreshingTracked}
           trackError={flow.trackError}
           trackedOrder={flow.trackedOrder}
           onSubmitTrack={(data) => void flow.handleTrackSubmit(data)}
+          onPayTrackedOrder={() => void flow.handlePayTrackedOrder()}
+          onRefreshTrackedOrder={() => void flow.handleRefreshTrackedOrder()}
           onClearTrackedOrder={() => {
             flow.setTrackedOrder(null);
             flow.setTrackError(null);

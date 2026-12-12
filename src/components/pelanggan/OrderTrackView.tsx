@@ -3,15 +3,22 @@
 import React from 'react';
 import { UseFormReturn } from 'react-hook-form';
 import {
+  ArrowCounterClockwise,
   Check,
   CircleNotch,
+  CreditCard,
   MagnifyingGlass,
   Plus,
   WarningCircle,
 } from '@phosphor-icons/react';
 import { StepContextHeader } from './OrderStepChrome';
 import { formatDateTimeID, formatRupiah } from '@/lib/format';
-import { getOrderStatusMeta, getPaymentStatusMeta } from '@/lib/status';
+import {
+  getOrderStatusMeta,
+  getPaymentStatusMeta,
+  isPaymentRetryable,
+  isPaymentSettled,
+} from '@/lib/status';
 import { BTN_PRIMARY, BTN_SECONDARY, INPUT_BASE, cn } from '@/lib/ui';
 import { GuestTrackFormValues } from '@/lib/validations';
 import { TrackPesananResponse } from '@/types';
@@ -19,9 +26,13 @@ import { TrackPesananResponse } from '@/types';
 interface OrderTrackViewProps {
   trackForm: UseFormReturn<GuestTrackFormValues>;
   isTracking: boolean;
+  isPayingTracked: boolean;
+  isRefreshingTracked: boolean;
   trackError: string | null;
   trackedOrder: TrackPesananResponse | null;
   onSubmitTrack: (data: GuestTrackFormValues) => void;
+  onPayTrackedOrder: () => void;
+  onRefreshTrackedOrder: () => void;
   onClearTrackedOrder: () => void;
   onBackToDashboard: () => void;
   onGoToCreateOrder: () => void;
@@ -30,9 +41,13 @@ interface OrderTrackViewProps {
 export default function OrderTrackView({
   trackForm,
   isTracking,
+  isPayingTracked,
+  isRefreshingTracked,
   trackError,
   trackedOrder,
   onSubmitTrack,
+  onPayTrackedOrder,
+  onRefreshTrackedOrder,
   onClearTrackedOrder,
   onBackToDashboard,
   onGoToCreateOrder,
@@ -205,6 +220,59 @@ export default function OrderTrackView({
           </span>
         </div>
       </div>
+
+      {!isPaymentSettled(trackedOrder.status_pembayaran) &&
+        trackedOrder.status_pesanan !== 'dibatalkan' &&
+        trackedOrder.status_pesanan !== 'selesai' && (
+          <div className="border border-[#c7dafc] bg-[#eef4ff]/60 rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <p className="text-sm font-bold text-[#0f172a]">
+                {isPaymentRetryable(trackedOrder.status_pembayaran)
+                  ? 'Pembayaran Sebelumnya Belum Selesai'
+                  : 'Selesaikan Pembayaran Online'}
+              </p>
+              <p className="text-xs text-[#475569] leading-relaxed">
+                {isPaymentRetryable(trackedOrder.status_pembayaran)
+                  ? 'Anda dapat membuat ulang tautan pembayaran Midtrans atau segarkan status jika sudah membayar di kasir.'
+                  : 'Bayar langsung via QRIS, e-Wallet, atau Virtual Account melalui Midtrans Snap, atau segarkan status terbaru.'}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={isPayingTracked}
+                onClick={onPayTrackedOrder}
+                className={BTN_PRIMARY}
+              >
+                {isPayingTracked ? (
+                  <CircleNotch size={16} weight="bold" className="animate-spin" aria-hidden="true" />
+                ) : (
+                  <CreditCard size={16} weight="bold" aria-hidden="true" />
+                )}
+                <span>
+                  {isPayingTracked
+                    ? 'Memproses...'
+                    : isPaymentRetryable(trackedOrder.status_pembayaran)
+                    ? 'Buat Ulang Pembayaran'
+                    : 'Bayar Online (Midtrans)'}
+                </span>
+              </button>
+              <button
+                type="button"
+                disabled={isRefreshingTracked}
+                onClick={onRefreshTrackedOrder}
+                className={BTN_SECONDARY}
+              >
+                {isRefreshingTracked ? (
+                  <CircleNotch size={16} weight="bold" className="animate-spin" aria-hidden="true" />
+                ) : (
+                  <ArrowCounterClockwise size={16} weight="bold" aria-hidden="true" />
+                )}
+                <span>Segarkan Status</span>
+              </button>
+            </div>
+          </div>
+        )}
 
       <div className="border border-[#e2e8f0] rounded-xl p-5 bg-[#f8fafc]">
         <h2 className="font-bold text-[#0f172a] text-sm mb-5">

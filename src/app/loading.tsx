@@ -64,11 +64,6 @@ export default function Loading() {
           </div>
         </div>
       </main>
-
-      {/* Footer Skeleton */}
-      <footer className="md:hidden w-full bg-white border-t border-[#e2e8f0] py-4 px-4 flex justify-center">
-        <div className="h-3.5 w-64 rounded bg-slate-200/70 animate-pulse" />
-      </footer>
     </div>
   );
 }

@@ -10,14 +10,13 @@ import {
   Crosshair,
   MapPin,
 } from '@phosphor-icons/react';
-import { OrderProgressStepper, StepContextHeader } from './OrderStepChrome';
+import { StepContextHeader } from './OrderStepChrome';
 import {
   buildGoogleMapsDirectionsUrl,
   buildGoogleMapsEmbedUrl,
 } from '@/lib/format';
 import { BTN_PRIMARY, BTN_SECONDARY, INPUT_BASE, cn } from '@/lib/ui';
 import { OrderAddressFormValues } from '@/lib/validations';
-import { GuestView } from '@/types';
 
 interface OrderAddressStepProps {
   addressForm: UseFormReturn<OrderAddressFormValues>;
@@ -28,7 +27,6 @@ interface OrderAddressStepProps {
   onDetectLocation: () => void;
   onBack: () => void;
   onValidSubmit: () => void;
-  onNavigateStep: (view: GuestView) => void;
 }
 
 export default function OrderAddressStep({
@@ -40,7 +38,6 @@ export default function OrderAddressStep({
   onDetectLocation,
   onBack,
   onValidSubmit,
-  onNavigateStep,
 }: OrderAddressStepProps) {
   'use no memo';
 
@@ -58,8 +55,6 @@ export default function OrderAddressStep({
         title="Alamat & Titik Google Maps"
         description="Lengkapi alamat penjemputan dan deteksi koordinat GPS agar kurir cepat menemukan lokasi."
       />
-
-      <OrderProgressStepper currentView="ALAMAT" onNavigate={onNavigateStep} />
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="border border-[#e2e8f0] rounded-xl overflow-hidden flex flex-col bg-[#f8fafc]">

@@ -7,17 +7,17 @@ import {
   CircleNotch,
   WarningCircle,
 } from '@phosphor-icons/react';
-import { OrderProgressStepper, StepContextHeader } from './OrderStepChrome';
+import { StepContextHeader } from './OrderStepChrome';
 import { formatRupiah } from '@/lib/format';
 import { BTN_PRIMARY, BTN_SECONDARY } from '@/lib/ui';
-import { GuestView, Layanan, Voucher } from '@/types';
+import { Layanan, PaymentMethodChoice, Voucher } from '@/types';
 
 interface OrderReviewStepProps {
   activeService: Layanan | null;
   watchedJenisCucian: string;
   safeWeight: number;
   selectedVoucher: Voucher | null;
-  paymentMethod: 'midtrans_online' | 'tunai_cod';
+  paymentMethod: PaymentMethodChoice;
   estimatedNetBeforeLogistics: number;
   watchedCustomerName: string;
   watchedPhone: string;
@@ -26,7 +26,6 @@ interface OrderReviewStepProps {
   isCreatingOrder: boolean;
   onBack: () => void;
   onConfirmCreate: () => void;
-  onNavigateStep: (view: GuestView) => void;
 }
 
 export default function OrderReviewStep({
@@ -43,7 +42,6 @@ export default function OrderReviewStep({
   isCreatingOrder,
   onBack,
   onConfirmCreate,
-  onNavigateStep,
 }: OrderReviewStepProps) {
   return (
     <div className="animate-enter bg-white border border-[#e2e8f0] rounded-xl p-5 sm:p-6 shadow-[var(--shadow-card)] flex flex-col gap-5">
@@ -53,8 +51,6 @@ export default function OrderReviewStep({
         title="Konfirmasi Pembuatan Pesanan"
         description="Periksa seluruh rincian sebelum mengirim pesanan ke outlet Iqbal Laundry."
       />
-
-      <OrderProgressStepper currentView="KONFIRMASI" onNavigate={onNavigateStep} />
 
       {orderSubmitError && (
         <div

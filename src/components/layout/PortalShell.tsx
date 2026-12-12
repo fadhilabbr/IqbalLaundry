@@ -26,10 +26,6 @@ export default function PortalShell({ sidebar, children }: PortalShellProps) {
           <div className="max-w-[1320px] mx-auto w-full">{children}</div>
         </div>
       </main>
-
-      <footer className="md:hidden w-full bg-white/95 border-t border-[#e2e8f0] py-4 px-4 text-center text-xs text-[#64748b] tabular-nums">
-        © 2026 Iqbal Laundry · Layanan Laundry Antar-Jemput
-      </footer>
     </div>
   );
 }

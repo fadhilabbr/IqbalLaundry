@@ -12,6 +12,7 @@ import {
   CircleNotch,
   ClockCounterClockwise,
   Copy,
+  CreditCard,
   Crosshair,
   Info,
   MapPin,
@@ -27,6 +28,11 @@ import { useApp } from '@/context/AppContext';
 import { ApiError } from '@/lib/api/client';
 import { getPelangganMe, updatePelangganMe } from '@/lib/api/pelanggan.api';
 import { getPesananList } from '@/lib/api/pesanan.api';
+import {
+  createSnapByTransaksiId,
+  getTransaksiByPesananId,
+  syncMidtransStatus,
+} from '@/lib/api/transaksi.api';
 import { getVouchers } from '@/lib/api/voucher.api';
 import {
   buildGoogleMapsDirectionsUrl,
@@ -36,10 +42,15 @@ import {
   formatRupiah,
   formatShortId,
 } from '@/lib/format';
+import { loadMidtransSnapScript, openMidtransSnap } from '@/lib/midtrans';
 import { OUTLET_INFO } from '@/lib/outlet';
 import {
   getOrderStatusMeta,
+  getPaymentMethodLabel,
   getPaymentStatusMeta,
+  isCashPaymentMethod,
+  isPaymentRetryable,
+  isPaymentSettled,
   ORDER_FILTER_STATUSES,
 } from '@/lib/status';
 import {
@@ -50,6 +61,7 @@ import {
   PaginationMeta,
   PelangganProfile,
   PesananItem,
+  TransaksiInfo,
   Voucher,
 } from '@/types';
 
@@ -103,6 +115,10 @@ export default function MemberPortal() {
   const [showMobileDetail, setShowMobileDetail] = useState<boolean>(false);
   const [isSavingProfile, setIsSavingProfile] = useState<boolean>(false);
   const [isLocating, setIsLocating] = useState<boolean>(false);
+  const [trxByOrderId, setTrxByOrderId] = useState<Record<string, TransaksiInfo>>({});
+  const [loadingTrxOrderId, setLoadingTrxOrderId] = useState<string | null>(null);
+  const [payingOrderId, setPayingOrderId] = useState<string | null>(null);
+  const [syncingOrderId, setSyncingOrderId] = useState<string | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const profileForm = useForm<PelangganProfileFormValues>({
@@ -228,12 +244,40 @@ export default function MemberPortal() {
   }, [loadOrders, ordersPage, ordersStatusFilter]);
 
   useEffect(() => {
+    void loadMidtransSnapScript();
     return () => {
       if (copyTimerRef.current) {
         clearTimeout(copyTimerRef.current);
       }
     };
   }, []);
+
+  useEffect(() => {
+    const orderId = selectedOrder?.id_pesanan;
+    if (!orderId || trxByOrderId[orderId]) return;
+    let cancelled = false;
+
+    Promise.resolve().then(async () => {
+      if (cancelled) return;
+      setLoadingTrxOrderId(orderId);
+      try {
+        const res = await getTransaksiByPesananId(orderId);
+        if (!cancelled && res.data) {
+          setTrxByOrderId((prev) => ({ ...prev, [orderId]: res.data }));
+        }
+      } catch {
+        // Non-blocking: order may not have a transaction record yet
+      } finally {
+        if (!cancelled) {
+          setLoadingTrxOrderId((curr) => (curr === orderId ? null : curr));
+        }
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedOrder?.id_pesanan, trxByOrderId]);
 
   const handleLogout = () => {
     if (isLoggingOut) return;
@@ -337,6 +381,130 @@ export default function MemberPortal() {
   const onProfileInvalid = () => {
     showToast('Mohon periksa kembali data profil dan koordinat Anda.', 'error');
   };
+
+  const handleSyncMemberPayment = async (
+    trx: TransaksiInfo,
+    orderId: string,
+    silent = false
+  ) => {
+    if (syncingOrderId === orderId) return;
+    setSyncingOrderId(orderId);
+    try {
+      let latestTrx: TransaksiInfo | null = null;
+      if (!isCashPaymentMethod(trx.metode_pembayaran)) {
+        try {
+          const syncRes = await syncMidtransStatus(trx.id_transaksi);
+          latestTrx = syncRes.data ?? null;
+        } catch (syncErr) {
+          if (!(syncErr instanceof ApiError) || syncErr.status !== 502) {
+            throw syncErr;
+          }
+        }
+      }
+
+      if (!latestTrx) {
+        const trxRes = await getTransaksiByPesananId(orderId);
+        latestTrx = trxRes.data ?? null;
+      }
+
+      if (latestTrx) {
+        setTrxByOrderId((prev) => ({ ...prev, [orderId]: latestTrx as TransaksiInfo }));
+        if (isPaymentSettled(latestTrx.status_pembayaran)) {
+          showToast('Pembayaran sudah terverifikasi lunas.', 'success');
+        } else if (!silent) {
+          showToast(
+            `Status pembayaran: ${getPaymentStatusMeta(latestTrx.status_pembayaran).label}.`,
+            'info'
+          );
+        }
+      }
+
+      void loadOrders(ordersPage, ordersStatusFilter);
+      void loadOverviewOrders();
+    } catch (err) {
+      if (!silent) {
+        const msg =
+          err instanceof ApiError ? err.message : 'Gagal menyinkronkan status pembayaran.';
+        showToast(msg, 'error');
+      }
+    } finally {
+      setSyncingOrderId((curr) => (curr === orderId ? null : curr));
+    }
+  };
+
+  const handlePayMemberOrder = async (ord: PesananItem, forceNew = false) => {
+    if (payingOrderId === ord.id_pesanan) return;
+    setPayingOrderId(ord.id_pesanan);
+    try {
+      let trx = trxByOrderId[ord.id_pesanan] ?? ord.transaksi ?? null;
+      if (!trx) {
+        const res = await getTransaksiByPesananId(ord.id_pesanan);
+        trx = res.data;
+        if (trx) {
+          setTrxByOrderId((prev) => ({ ...prev, [ord.id_pesanan]: trx as TransaksiInfo }));
+        }
+      }
+      if (!trx) {
+        showToast('Data transaksi belum tersedia untuk pesanan ini.', 'error');
+        return;
+      }
+
+      const shouldForceNew = forceNew || isPaymentRetryable(trx.status_pembayaran);
+      if (shouldForceNew || (!trx.snap_token && !trx.snap_url)) {
+        const snapRes = await createSnapByTransaksiId(trx.id_transaksi, {
+          force_new: shouldForceNew,
+        });
+        trx = snapRes.data;
+        setTrxByOrderId((prev) => ({ ...prev, [ord.id_pesanan]: snapRes.data }));
+      }
+
+      const activeTrx = trx;
+      const mode = await openMidtransSnap({
+        snapToken: activeTrx.snap_token,
+        snapUrl: activeTrx.snap_url,
+        callbacks: {
+          onSuccess: () => {
+            showToast('Pembayaran berhasil diproses. Memperbarui status...', 'success');
+            void handleSyncMemberPayment(activeTrx, ord.id_pesanan, true);
+          },
+          onPending: () => {
+            showToast(
+              'Pembayaran menunggu penyelesaian. Ikuti instruksi di Midtrans.',
+              'info'
+            );
+            void handleSyncMemberPayment(activeTrx, ord.id_pesanan, true);
+          },
+          onError: () => {
+            showToast('Pembayaran Midtrans gagal diproses.', 'error');
+            void handleSyncMemberPayment(activeTrx, ord.id_pesanan, true);
+          },
+          onClose: () => {
+            void handleSyncMemberPayment(activeTrx, ord.id_pesanan, true);
+          },
+        },
+      });
+
+      if (mode === 'redirect') {
+        showToast('Halaman pembayaran Midtrans dibuka di tab baru.', 'info');
+      } else if (mode === 'unavailable') {
+        showToast('Tautan pembayaran Midtrans belum tersedia.', 'error');
+      }
+    } catch (err) {
+      const msg =
+        err instanceof ApiError
+          ? err.message
+          : 'Gagal membuka halaman pembayaran Midtrans.';
+      showToast(msg, 'error');
+    } finally {
+      setPayingOrderId((curr) => (curr === ord.id_pesanan ? null : curr));
+    }
+  };
+
+  const selectedTrx = selectedOrder
+    ? trxByOrderId[selectedOrder.id_pesanan] ?? selectedOrder.transaksi ?? null
+    : null;
+  const selectedPayStatus =
+    selectedTrx?.status_pembayaran ?? selectedOrder?.status_pembayaran;
 
   const activeOrdersCount = overviewOrders.filter(
     (ord) => ord.status_pesanan !== 'selesai' && ord.status_pesanan !== 'dibatalkan'
@@ -837,15 +1005,31 @@ export default function MemberPortal() {
                     </span>
                   </div>
                 )}
-                {selectedOrder.status_pembayaran && (
+                {selectedPayStatus && (
                   <div className="flex justify-between items-center gap-4">
                     <span className="text-[#64748b]">Status Pembayaran</span>
                     <span
                       className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
-                        getPaymentStatusMeta(selectedOrder.status_pembayaran).badgeClass
+                        getPaymentStatusMeta(selectedPayStatus).badgeClass
                       }`}
                     >
-                      {getPaymentStatusMeta(selectedOrder.status_pembayaran).label}
+                      {getPaymentStatusMeta(selectedPayStatus).label}
+                    </span>
+                  </div>
+                )}
+                {selectedTrx?.metode_pembayaran && (
+                  <div className="flex justify-between gap-4">
+                    <span className="text-[#64748b]">Metode Bayar</span>
+                    <span className="font-semibold text-[#0f2342] text-right">
+                      {getPaymentMethodLabel(selectedTrx.metode_pembayaran)}
+                    </span>
+                  </div>
+                )}
+                {selectedTrx?.waktu_bayar && (
+                  <div className="flex justify-between gap-4">
+                    <span className="text-[#64748b]">Waktu Lunas</span>
+                    <span className="text-emerald-700 font-medium tabular-nums text-right">
+                      {formatDateTimeID(selectedTrx.waktu_bayar)}
                     </span>
                   </div>
                 )}
@@ -856,6 +1040,97 @@ export default function MemberPortal() {
                   </span>
                 </div>
               </div>
+
+              {loadingTrxOrderId === selectedOrder.id_pesanan && !selectedTrx && (
+                <div className="no-print flex items-center gap-2 rounded-xl border border-[#e2e8f0] bg-[#f8fafc] px-3.5 py-2.5 text-xs text-[#64748b]">
+                  <CircleNotch size={15} weight="bold" className="animate-spin text-[#1d56d8]" aria-hidden="true" />
+                  <span>Memuat detail transaksi pembayaran...</span>
+                </div>
+              )}
+
+              {selectedTrx &&
+                !isPaymentSettled(selectedTrx.status_pembayaran) &&
+                selectedOrder.status_pesanan !== 'dibatalkan' && (
+                  <div className="no-print rounded-xl border border-[#c7dafc] bg-[#eef4ff]/60 p-4 space-y-2.5">
+                    <p className="text-xs font-bold text-[#0f2342]">
+                      {isCashPaymentMethod(selectedTrx.metode_pembayaran)
+                        ? 'Pembayaran Tunai / COD Menunggu Konfirmasi'
+                        : isPaymentRetryable(selectedTrx.status_pembayaran)
+                        ? 'Pembayaran Sebelumnya Belum Selesai'
+                        : 'Pembayaran Online Tersedia'}
+                    </p>
+                    <p className="text-[11px] text-[#475569] leading-relaxed">
+                      {isCashPaymentMethod(selectedTrx.metode_pembayaran)
+                        ? 'Tagihan tunai akan dikonfirmasi oleh kasir outlet atau kurir saat serah terima.'
+                        : 'Selesaikan tagihan melalui Midtrans Snap (QRIS, e-Wallet, atau Virtual Account), lalu sinkronkan status.'}
+                    </p>
+                    <div className="flex flex-col gap-2 pt-0.5">
+                      {!isCashPaymentMethod(selectedTrx.metode_pembayaran) && (
+                        <button
+                          type="button"
+                          disabled={payingOrderId === selectedOrder.id_pesanan}
+                          onClick={() =>
+                            void handlePayMemberOrder(
+                              selectedOrder,
+                              isPaymentRetryable(selectedTrx.status_pembayaran)
+                            )
+                          }
+                          className="w-full inline-flex items-center justify-center gap-2 bg-[#1d56d8] hover:bg-[#1646b8] text-white font-semibold text-xs h-10 px-4 rounded-lg cursor-pointer active:scale-[0.98] disabled:opacity-60"
+                        >
+                          {payingOrderId === selectedOrder.id_pesanan ? (
+                            <CircleNotch size={15} weight="bold" className="animate-spin" aria-hidden="true" />
+                          ) : (
+                            <CreditCard size={15} weight="bold" aria-hidden="true" />
+                          )}
+                          <span>
+                            {payingOrderId === selectedOrder.id_pesanan
+                              ? 'Membuka Midtrans...'
+                              : isPaymentRetryable(selectedTrx.status_pembayaran)
+                              ? 'Buat Ulang Pembayaran Midtrans'
+                              : `Bayar via Midtrans (${formatRupiah(selectedTrx.nominal)})`}
+                          </span>
+                        </button>
+                      )}
+
+                      {selectedTrx.snap_url &&
+                        !isCashPaymentMethod(selectedTrx.metode_pembayaran) &&
+                        !isPaymentRetryable(selectedTrx.status_pembayaran) && (
+                          <a
+                            href={selectedTrx.snap_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="w-full inline-flex items-center justify-center gap-1.5 bg-white border border-[#cbd5e1] hover:bg-slate-50 text-xs font-semibold text-[#0f2342] h-9 rounded-lg"
+                          >
+                            <span>Buka Tautan Midtrans Snap</span>
+                            <ArrowUpRight size={14} weight="bold" aria-hidden="true" />
+                          </a>
+                        )}
+
+                      <button
+                        type="button"
+                        disabled={syncingOrderId === selectedOrder.id_pesanan}
+                        onClick={() =>
+                          void handleSyncMemberPayment(
+                            selectedTrx,
+                            selectedOrder.id_pesanan
+                          )
+                        }
+                        className="w-full inline-flex items-center justify-center gap-1.5 bg-white border border-[#cbd5e1] hover:bg-slate-50 text-xs font-semibold text-[#334155] h-9 rounded-lg cursor-pointer active:scale-[0.98] disabled:opacity-60"
+                      >
+                        {syncingOrderId === selectedOrder.id_pesanan ? (
+                          <CircleNotch size={14} weight="bold" className="animate-spin" aria-hidden="true" />
+                        ) : (
+                          <ArrowCounterClockwise size={14} weight="bold" aria-hidden="true" />
+                        )}
+                        <span>
+                          {isCashPaymentMethod(selectedTrx.metode_pembayaran)
+                            ? 'Muat Ulang Status'
+                            : 'Sinkronkan Status Pembayaran'}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                )}
 
               <button
                 type="button"

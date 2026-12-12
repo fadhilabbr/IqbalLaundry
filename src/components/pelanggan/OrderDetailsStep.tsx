@@ -11,11 +11,11 @@ import {
   Money,
   Ticket,
 } from '@phosphor-icons/react';
-import { OrderProgressStepper, StepContextHeader } from './OrderStepChrome';
+import { StepContextHeader } from './OrderStepChrome';
 import { formatRupiah } from '@/lib/format';
 import { BTN_PRIMARY, BTN_SECONDARY, INPUT_BASE, cn } from '@/lib/ui';
 import { OrderDetailsFormValues } from '@/lib/validations';
-import { AuthUser, GuestView, Layanan, Voucher } from '@/types';
+import { AuthUser, Layanan, PaymentMethodChoice, Voucher } from '@/types';
 
 interface OrderDetailsStepProps {
   currentUser: AuthUser | null;
@@ -24,7 +24,7 @@ interface OrderDetailsStepProps {
   vouchers: Voucher[];
   selectedVoucherId: string;
   preselectedVoucherId: string;
-  paymentMethod: 'midtrans_online' | 'tunai_cod';
+  paymentMethod: PaymentMethodChoice;
   safeWeight: number;
   estimatedServiceSubtotal: number;
   voucherDiscount: number;
@@ -32,11 +32,10 @@ interface OrderDetailsStepProps {
   detailsForm: UseFormReturn<OrderDetailsFormValues>;
   onSelectServiceObj: (service: Layanan) => void;
   onVoucherChange: (voucherId: string) => void;
-  onPaymentMethodChange: (method: 'midtrans_online' | 'tunai_cod') => void;
+  onPaymentMethodChange: (method: PaymentMethodChoice) => void;
   onBack: () => void;
   onValidSubmit: () => void;
   onInvalidSubmit: () => void;
-  onNavigateStep: (view: GuestView) => void;
 }
 
 export default function OrderDetailsStep({
@@ -58,7 +57,6 @@ export default function OrderDetailsStep({
   onBack,
   onValidSubmit,
   onInvalidSubmit,
-  onNavigateStep,
 }: OrderDetailsStepProps) {
   'use no memo';
 
@@ -73,10 +71,8 @@ export default function OrderDetailsStep({
         description="Isi nama, WhatsApp aktif, rincian cucian, serta pilih metode pembayaran."
       />
 
-      <OrderProgressStepper currentView="PESAN" onNavigate={onNavigateStep} />
-
       {services.length > 0 && (
-        <div className="bg-[#eef4ff]/70 border border-[#c7dafc] rounded-lg p-3.5 sm:px-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="bg-[#eef4ff]/70 border border-[#c7dafc] rounded-lg p-3.5 sm:px-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 min-w-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <span className="size-8 rounded-lg bg-[#1d56d8] text-white flex items-center justify-center shrink-0">
               <Basket size={16} weight="bold" aria-hidden="true" />
@@ -91,10 +87,10 @@ export default function OrderDetailsStep({
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-2 w-full sm:w-auto min-w-0 sm:max-w-[55%]">
             <label
               htmlFor="guest-service-switch"
-              className="text-[11px] font-semibold text-[#475569] whitespace-nowrap"
+              className="text-[11px] font-semibold text-[#475569] whitespace-nowrap shrink-0"
             >
               Ganti paket:
             </label>
@@ -105,7 +101,7 @@ export default function OrderDetailsStep({
                 const next = services.find((s) => s.id_layanan === e.target.value);
                 if (next) onSelectServiceObj(next);
               }}
-              className="bg-white border border-[#c7dafc] rounded-lg px-2.5 py-1.5 text-xs font-semibold text-[#0f172a] cursor-pointer"
+              className="w-full sm:w-auto max-w-full min-w-0 bg-white border border-[#c7dafc] rounded-lg px-2.5 py-1.5 text-xs font-semibold text-[#0f172a] cursor-pointer truncate"
             >
               {services.map((srv) => (
                 <option key={srv.id_layanan} value={srv.id_layanan}>
@@ -250,13 +246,13 @@ export default function OrderDetailsStep({
                   </span>
                 )}
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 min-w-0">
                 <Ticket size={18} weight="fill" className="text-[#1d56d8] shrink-0" aria-hidden="true" />
                 <select
                   id="guest-voucher"
                   value={selectedVoucherId}
                   onChange={(e) => onVoucherChange(e.target.value)}
-                  className={cn(INPUT_BASE, 'cursor-pointer border-[#cbd5e1] focus:border-[#1d56d8]')}
+                  className={cn(INPUT_BASE, 'flex-1 min-w-0 cursor-pointer border-[#cbd5e1] focus:border-[#1d56d8]')}
                 >
                   <option value="">Tanpa voucher</option>
                   {vouchers.map((v) => (
@@ -302,10 +298,10 @@ export default function OrderDetailsStep({
 
               <button
                 type="button"
-                onClick={() => onPaymentMethodChange('tunai_cod')}
+                onClick={() => onPaymentMethodChange('cod')}
                 className={cn(
                   'text-left border rounded-xl p-4 transition duration-150 ease-out cursor-pointer flex items-start justify-between gap-3 active:scale-[0.98]',
-                  paymentMethod === 'tunai_cod'
+                  paymentMethod === 'cod'
                     ? 'border-[#1d56d8] bg-[#eef4ff]/70'
                     : 'border-[#e2e8f0] bg-[#f8fafc] hover:bg-white'
                 )}
@@ -319,7 +315,7 @@ export default function OrderDetailsStep({
                     </p>
                   </div>
                 </div>
-                {paymentMethod === 'tunai_cod' && (
+                {paymentMethod === 'cod' && (
                   <span className="size-5 rounded-full bg-[#1d56d8] text-white flex items-center justify-center shrink-0">
                     <Check size={14} weight="bold" aria-hidden="true" />
                   </span>

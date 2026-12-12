@@ -162,3 +162,44 @@ export function getPaymentStatusMeta(status: string): StatusMeta {
 export function isPaymentSettled(status?: string | null): boolean {
   return status === 'settlement' || status === 'success';
 }
+
+export function isPaymentRetryable(status?: string | null): boolean {
+  return status === 'cancel' || status === 'expired' || status === 'deny';
+}
+
+export function isCashPaymentMethod(method?: string | null): boolean {
+  if (!method) return false;
+  const normalized = method.trim().toLowerCase();
+  return (
+    normalized === 'tunai' ||
+    normalized === 'cash' ||
+    normalized === 'tunai_counter' ||
+    normalized === 'cod' ||
+    normalized === 'tunai_cod'
+  );
+}
+
+const PAYMENT_METHOD_LABELS: Record<string, string> = {
+  midtrans_online: 'Midtrans Online',
+  qris: 'QRIS',
+  gopay: 'GoPay',
+  shopeepay: 'ShopeePay',
+  bank_transfer: 'Transfer Bank (VA)',
+  echannel: 'Mandiri Bill',
+  cstore: 'Minimarket (Alfamart/Indomaret)',
+  credit_card: 'Kartu Kredit / Debit',
+  cod: 'Tunai / COD',
+  tunai_cod: 'Tunai / COD',
+  tunai_counter: 'Tunai Kasir Outlet',
+  tunai: 'Tunai',
+  cash: 'Tunai',
+};
+
+export function getPaymentMethodLabel(method?: string | null): string {
+  if (!method) return 'Belum dipilih';
+  const normalized = method.trim().toLowerCase();
+  if (normalized in PAYMENT_METHOD_LABELS) {
+    return PAYMENT_METHOD_LABELS[normalized];
+  }
+  return method.replace(/_/g, ' ');
+}

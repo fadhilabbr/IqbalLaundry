@@ -17,33 +17,41 @@ import {
   Plus,
   Receipt,
 } from '@phosphor-icons/react';
-import { OrderProgressStepper, StepContextHeader } from './OrderStepChrome';
+import { StepContextHeader } from './OrderStepChrome';
 import { formatDateTimeID, formatRupiah } from '@/lib/format';
-import { getOrderStatusMeta, getPaymentStatusMeta } from '@/lib/status';
+import {
+  getOrderStatusMeta,
+  getPaymentMethodLabel,
+  getPaymentStatusMeta,
+  isPaymentRetryable,
+} from '@/lib/status';
 import { BTN_PRIMARY, BTN_SECONDARY, cn } from '@/lib/ui';
 import {
   AuthUser,
   CreatePesananResponse,
   GuestView,
+  PaymentMethodChoice,
   TransaksiInfo,
 } from '@/types';
 
 interface OrderResultStepProps {
   createdOrder: CreatePesananResponse | null;
   trx: TransaksiInfo | null | undefined;
+  paymentMethod: PaymentMethodChoice;
   isMidtransOrder: boolean;
   effectivePayStatus: string;
   hasMidtransLink: boolean;
   settled: boolean;
   copiedKey: string | null;
   isCheckingPayment: boolean;
+  isLaunchingMidtrans: boolean;
   isTracking: boolean;
   isMemberEmbedded: boolean;
   currentUser: AuthUser | null;
   onOrderCompletedGoToHistory?: () => void;
   onCopyOrderId: (id: string) => void;
   onResetForNewOrder: () => void;
-  onPayWithMidtrans: () => void;
+  onPayWithMidtrans: (forceNew?: boolean) => void;
   onRefreshPaymentStatus: () => void;
   onTrackCreatedOrderNow: () => void;
   onNavigateStep: (view: GuestView) => void;
@@ -52,12 +60,14 @@ interface OrderResultStepProps {
 export default function OrderResultStep({
   createdOrder,
   trx,
+  paymentMethod,
   isMidtransOrder,
   effectivePayStatus,
   hasMidtransLink,
   settled,
   copiedKey,
   isCheckingPayment,
+  isLaunchingMidtrans,
   isTracking,
   isMemberEmbedded,
   currentUser,
@@ -120,8 +130,6 @@ export default function OrderResultStep({
           </span>
         }
       />
-
-      <OrderProgressStepper currentView="HASIL" onNavigate={onNavigateStep} />
 
       <div className="bg-emerald-50/80 border border-emerald-200 rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="flex flex-col gap-1.5 min-w-0">
@@ -193,6 +201,20 @@ export default function OrderResultStep({
               </span>
             </div>
           )}
+          <div className="flex justify-between gap-2">
+            <span className="text-[#475569]">Metode Pembayaran</span>
+            <span className="font-semibold text-[#0f172a] text-right">
+              {getPaymentMethodLabel(trx?.metode_pembayaran || paymentMethod)}
+            </span>
+          </div>
+          {trx?.waktu_bayar && (
+            <div className="flex justify-between gap-2">
+              <span className="text-[#475569]">Waktu Lunas</span>
+              <span className="font-medium text-emerald-700 tabular-nums text-right">
+                {formatDateTimeID(trx.waktu_bayar)}
+              </span>
+            </div>
+          )}
           <div className="flex justify-between items-center gap-2 pt-2.5 border-t border-[#e2e8f0]">
             <span className="font-bold text-[#0f172a]">Total Tagihan</span>
             <span className="font-extrabold text-[#1d56d8] text-lg tabular-nums">
@@ -210,36 +232,81 @@ export default function OrderResultStep({
               <p className="text-xs text-[#475569] leading-relaxed">
                 {settled
                   ? 'Pembayaran Anda telah terverifikasi lunas oleh sistem.'
+                  : isPaymentRetryable(effectivePayStatus)
+                  ? 'Sesi pembayaran sebelumnya dibatalkan, ditolak, atau kedaluwarsa. Buat tautan pembayaran baru untuk melanjutkan.'
                   : 'Selesaikan pembayaran via QRIS, e-Wallet, atau Virtual Account melalui gateway Midtrans.'}
               </p>
             </div>
 
             <div className="flex flex-col gap-2.5">
-              {!settled && hasMidtransLink && (
+              {!settled && isPaymentRetryable(effectivePayStatus) && (
                 <button
                   type="button"
-                  onClick={onPayWithMidtrans}
+                  disabled={isLaunchingMidtrans}
+                  onClick={() => onPayWithMidtrans(true)}
                   className={cn(BTN_PRIMARY, 'w-full')}
                 >
-                  <CreditCard size={16} weight="bold" aria-hidden="true" />
-                  <span>Bayar via Midtrans ({formatRupiah(trx.nominal)})</span>
+                  {isLaunchingMidtrans ? (
+                    <CircleNotch size={16} weight="bold" className="animate-spin" aria-hidden="true" />
+                  ) : (
+                    <CreditCard size={16} weight="bold" aria-hidden="true" />
+                  )}
+                  <span>
+                    {isLaunchingMidtrans
+                      ? 'Menyiapkan Pembayaran...'
+                      : `Buat Ulang Pembayaran (${formatRupiah(trx.nominal)})`}
+                  </span>
                 </button>
               )}
 
-              {!settled && !hasMidtransLink && (
-                <div className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-3 text-xs text-amber-900 leading-relaxed">
-                  Tautan pembayaran Midtrans Snap belum tersedia dari server. Anda tetap dapat memantau status atau membayar langsung melalui kasir outlet.
-                </div>
+              {!settled && !isPaymentRetryable(effectivePayStatus) && hasMidtransLink && (
+                <button
+                  type="button"
+                  disabled={isLaunchingMidtrans}
+                  onClick={() => onPayWithMidtrans(false)}
+                  className={cn(BTN_PRIMARY, 'w-full')}
+                >
+                  {isLaunchingMidtrans ? (
+                    <CircleNotch size={16} weight="bold" className="animate-spin" aria-hidden="true" />
+                  ) : (
+                    <CreditCard size={16} weight="bold" aria-hidden="true" />
+                  )}
+                  <span>
+                    {isLaunchingMidtrans
+                      ? 'Membuka Midtrans...'
+                      : `Bayar via Midtrans (${formatRupiah(trx.nominal)})`}
+                  </span>
+                </button>
               )}
 
-              {trx.snap_url && !settled && (
+              {!settled && !isPaymentRetryable(effectivePayStatus) && !hasMidtransLink && (
+                <button
+                  type="button"
+                  disabled={isLaunchingMidtrans}
+                  onClick={() => onPayWithMidtrans(false)}
+                  className={cn(BTN_PRIMARY, 'w-full')}
+                >
+                  {isLaunchingMidtrans ? (
+                    <CircleNotch size={16} weight="bold" className="animate-spin" aria-hidden="true" />
+                  ) : (
+                    <CreditCard size={16} weight="bold" aria-hidden="true" />
+                  )}
+                  <span>
+                    {isLaunchingMidtrans
+                      ? 'Membuat Tautan...'
+                      : `Buat Tautan & Bayar via Midtrans (${formatRupiah(trx.nominal)})`}
+                  </span>
+                </button>
+              )}
+
+              {trx.snap_url && !settled && !isPaymentRetryable(effectivePayStatus) && (
                 <a
                   href={trx.snap_url}
                   target="_blank"
                   rel="noopener noreferrer"
                   className={cn(BTN_SECONDARY, 'w-full')}
                 >
-                  <span>Buka Tautan Midtrans Snap</span>
+                  <span>Buka Tautan Midtrans di Tab Baru</span>
                   <ArrowUpRight size={14} weight="bold" aria-hidden="true" />
                 </a>
               )}
@@ -255,7 +322,7 @@ export default function OrderResultStep({
                 ) : (
                   <ArrowCounterClockwise size={16} weight="bold" aria-hidden="true" />
                 )}
-                <span>Cek Status Pembayaran</span>
+                <span>Cek &amp; Sinkronkan Status</span>
               </button>
             </div>
           </div>
