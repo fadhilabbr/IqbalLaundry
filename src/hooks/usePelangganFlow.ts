@@ -7,7 +7,16 @@ import { useApp } from '@/context/AppContext';
 import { ApiError } from '@/lib/api/client';
 import { getLayananList } from '@/lib/api/layanan.api';
 import { getPelangganMe } from '@/lib/api/pelanggan.api';
-import { createPesanan, trackGuestPesanan } from '@/lib/api/pesanan.api';
+import {
+  createPesanan,
+  getPesananById,
+  trackGuestPesanan,
+} from '@/lib/api/pesanan.api';
+import {
+  createSnapByPesananId,
+  getTransaksiByPesananId,
+  syncMidtransStatus,
+} from '@/lib/api/transaksi.api';
 import { getVouchers } from '@/lib/api/voucher.api';
 import { parseDecimal } from '@/lib/format';
 import {
@@ -16,7 +25,13 @@ import {
   removeGuestRecentOrder,
   saveGuestRecentOrder,
 } from '@/lib/guestHistory';
-import { getPaymentStatusMeta, isPaymentSettled } from '@/lib/status';
+import { loadMidtransSnapScript, openMidtransSnap } from '@/lib/midtrans';
+import {
+  getPaymentStatusMeta,
+  isCashPaymentMethod,
+  isPaymentRetryable,
+  isPaymentSettled,
+} from '@/lib/status';
 import {
   guestTrackSchema,
   GuestTrackFormValues,
@@ -29,25 +44,10 @@ import {
   CreatePesananResponse,
   GuestView,
   Layanan,
+  PaymentMethodChoice,
   TrackPesananResponse,
   Voucher,
 } from '@/types';
-
-declare global {
-  interface Window {
-    snap?: {
-      pay: (
-        token: string,
-        callbacks?: {
-          onSuccess?: () => void;
-          onPending?: () => void;
-          onError?: () => void;
-          onClose?: () => void;
-        }
-      ) => void;
-    };
-  }
-}
 
 export function usePelangganFlow({
   embeddedMode,
@@ -89,15 +89,16 @@ export function usePelangganFlow({
   const [vouchers, setVouchers] = useState<Voucher[]>([]);
   const [selectedVoucherId, setSelectedVoucherId] = useState<string>('');
 
-  const [paymentMethod, setPaymentMethod] = useState<'midtrans_online' | 'tunai_cod'>(
-    'midtrans_online'
-  );
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethodChoice>('midtrans_online');
   const [isCreatingOrder, setIsCreatingOrder] = useState(false);
   const [orderSubmitError, setOrderSubmitError] = useState<string | null>(null);
   const [createdOrder, setCreatedOrder] = useState<CreatePesananResponse | null>(null);
   const [lastOrderPhone, setLastOrderPhone] = useState<string>('');
   const [livePaymentStatus, setLivePaymentStatus] = useState<string | null>(null);
   const [isCheckingPayment, setIsCheckingPayment] = useState(false);
+  const [isLaunchingMidtrans, setIsLaunchingMidtrans] = useState(false);
+  const [isPayingTracked, setIsPayingTracked] = useState(false);
+  const [isRefreshingTracked, setIsRefreshingTracked] = useState(false);
   const [isLocating, setIsLocating] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
@@ -246,18 +247,7 @@ export function usePelangganFlow({
   }, [isTermsModalOpen]);
 
   useEffect(() => {
-    const clientKey = process.env.NEXT_PUBLIC_MIDTRANS_CLIENT_KEY;
-    if (!clientKey || typeof document === 'undefined') return;
-    if (document.getElementById('midtrans-snap-script')) return;
-
-    const script = document.createElement('script');
-    script.id = 'midtrans-snap-script';
-    script.src =
-      process.env.NEXT_PUBLIC_MIDTRANS_SNAP_URL ||
-      'https://app.sandbox.midtrans.com/snap/snap.js';
-    script.setAttribute('data-client-key', clientKey);
-    script.async = true;
-    document.body.appendChild(script);
+    void loadMidtransSnapScript();
   }, []);
 
   useEffect(() => {
@@ -311,7 +301,9 @@ export function usePelangganFlow({
 
   const trx = createdOrder?.transaksi;
   const trxMethod = trx?.metode_pembayaran || paymentMethod;
-  const isMidtransOrder = trxMethod === 'midtrans_online';
+  const isMidtransOrder =
+    !isCashPaymentMethod(trxMethod) ||
+    Boolean(trx?.snap_token || trx?.snap_url || trx?.midtrans_order_id);
   const effectivePayStatus = livePaymentStatus || trx?.status_pembayaran || 'pending';
   const hasMidtransLink = Boolean(trx?.snap_token || trx?.snap_url);
   const settled = isPaymentSettled(effectivePayStatus);
@@ -470,23 +462,218 @@ export function usePelangganFlow({
     }
   };
 
-  const handleRefreshPaymentStatus = async () => {
-    if (!createdOrder || !lastOrderPhone || isCheckingPayment) return;
+  const handleRefreshPaymentStatus = async (options?: { silent?: boolean }) => {
+    if (!createdOrder || isCheckingPayment) return;
+    const silent = options?.silent ?? false;
     setIsCheckingPayment(true);
     try {
+      let nextOrderStatus = createdOrder.status_pesanan;
+      let nextPaymentStatus = effectivePayStatus;
+
+      if (currentUser) {
+        if (createdOrder.transaksi?.id_transaksi && isMidtransOrder) {
+          try {
+            const syncRes = await syncMidtransStatus(createdOrder.transaksi.id_transaksi);
+            if (syncRes.data) {
+              nextPaymentStatus = syncRes.data.status_pembayaran;
+              setLivePaymentStatus(syncRes.data.status_pembayaran);
+              setCreatedOrder((prev) =>
+                prev ? { ...prev, transaksi: syncRes.data } : prev
+              );
+            }
+          } catch (syncErr) {
+            // 502 happens when user closes Snap before picking a payment channel on Midtrans
+            if (!(syncErr instanceof ApiError) || syncErr.status !== 502) {
+              throw syncErr;
+            }
+          }
+        }
+
+        const orderRes = await getPesananById(createdOrder.id_pesanan);
+        if (orderRes.data) {
+          nextOrderStatus = orderRes.data.status_pesanan;
+          const freshTrx = orderRes.data.transaksi ?? createdOrder.transaksi;
+          if (freshTrx?.status_pembayaran) {
+            nextPaymentStatus = freshTrx.status_pembayaran;
+            setLivePaymentStatus(freshTrx.status_pembayaran);
+          }
+          setCreatedOrder((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  status_pesanan: orderRes.data.status_pesanan,
+                  transaksi: freshTrx ?? prev.transaksi,
+                }
+              : prev
+          );
+        }
+      } else if (lastOrderPhone) {
+        const res = await trackGuestPesanan({
+          id_pesanan: createdOrder.id_pesanan,
+          no_telp: lastOrderPhone,
+        });
+        setTrackedOrder(res.data);
+        nextOrderStatus = res.data.status_pesanan;
+        nextPaymentStatus = res.data.status_pembayaran;
+        setLivePaymentStatus(res.data.status_pembayaran);
+        setCreatedOrder((prev) =>
+          prev
+            ? {
+                ...prev,
+                status_pesanan: res.data.status_pesanan,
+                transaksi: prev.transaksi
+                  ? {
+                      ...prev.transaksi,
+                      status_pembayaran: res.data.status_pembayaran,
+                    }
+                  : prev.transaksi,
+              }
+            : prev
+        );
+        setRecentGuestOrders(
+          saveGuestRecentOrder({
+            id_pesanan: res.data.id_pesanan,
+            no_telp: lastOrderPhone,
+            jenis_cucian: res.data.jenis_cucian,
+            berat: res.data.berat,
+            total_harga: res.data.total_harga,
+            status_pesanan: res.data.status_pesanan,
+            status_pembayaran: res.data.status_pembayaran,
+            updated_at: new Date().toISOString(),
+          })
+        );
+      }
+
+      if (isPaymentSettled(nextPaymentStatus)) {
+        showToast('Pembayaran sudah terverifikasi lunas.', 'success');
+      } else if (!silent) {
+        showToast(
+          `Status pembayaran: ${getPaymentStatusMeta(nextPaymentStatus).label} (${nextOrderStatus.replace(/_/g, ' ')}).`,
+          'info'
+        );
+      }
+    } catch (err) {
+      if (!silent) {
+        const msg =
+          err instanceof ApiError ? err.message : 'Gagal memeriksa status pembayaran.';
+        showToast(msg, 'error');
+      }
+    } finally {
+      setIsCheckingPayment(false);
+    }
+  };
+
+  const handlePayWithMidtrans = async (forceNew = false) => {
+    if (!createdOrder || isLaunchingMidtrans) return;
+    setIsLaunchingMidtrans(true);
+    try {
+      let currentTrx = createdOrder.transaksi ?? null;
+      const shouldForceNew = forceNew || isPaymentRetryable(effectivePayStatus);
+      const needsFetch =
+        shouldForceNew || (!currentTrx?.snap_token && !currentTrx?.snap_url);
+
+      if (needsFetch) {
+        const snapRes = await createSnapByPesananId(
+          createdOrder.id_pesanan,
+          { force_new: shouldForceNew },
+          { skipAuthRefresh: !currentUser }
+        );
+        currentTrx = snapRes.data;
+        setCreatedOrder((prev) =>
+          prev ? { ...prev, transaksi: snapRes.data } : prev
+        );
+        setLivePaymentStatus(snapRes.data.status_pembayaran);
+      }
+
+      const mode = await openMidtransSnap({
+        snapToken: currentTrx?.snap_token,
+        snapUrl: currentTrx?.snap_url,
+        callbacks: {
+          onSuccess: () => {
+            showToast('Pembayaran berhasil diproses. Memperbarui status...', 'success');
+            void handleRefreshPaymentStatus({ silent: true });
+          },
+          onPending: () => {
+            showToast(
+              'Pembayaran menunggu penyelesaian. Ikuti instruksi di Midtrans.',
+              'info'
+            );
+            void handleRefreshPaymentStatus({ silent: true });
+          },
+          onError: () => {
+            showToast('Pembayaran Midtrans gagal diproses.', 'error');
+            void handleRefreshPaymentStatus({ silent: true });
+          },
+          onClose: () => {
+            void handleRefreshPaymentStatus({ silent: true });
+          },
+        },
+      });
+
+      if (mode === 'redirect') {
+        showToast('Halaman pembayaran Midtrans dibuka di tab baru.', 'info');
+      } else if (mode === 'unavailable') {
+        showToast(
+          'Tautan pembayaran Midtrans belum tersedia untuk transaksi ini.',
+          'error'
+        );
+      }
+    } catch (err) {
+      const msg =
+        err instanceof ApiError
+          ? err.message
+          : 'Gagal menyiapkan halaman pembayaran Midtrans.';
+      showToast(msg, 'error');
+    } finally {
+      setIsLaunchingMidtrans(false);
+    }
+  };
+
+  const handleRefreshTrackedOrder = async (options?: { silent?: boolean }) => {
+    if (!trackedOrder || isRefreshingTracked) return;
+    const silent = options?.silent ?? false;
+    const phone =
+      trackForm.getValues('no_telp').trim() ||
+      recentGuestOrders.find((o) => o.id_pesanan === trackedOrder.id_pesanan)?.no_telp ||
+      lastOrderPhone;
+
+    setIsRefreshingTracked(true);
+    try {
+      if (currentUser) {
+        try {
+          const trxRes = await getTransaksiByPesananId(trackedOrder.id_pesanan);
+          if (
+            trxRes.data?.id_transaksi &&
+            !isCashPaymentMethod(trxRes.data.metode_pembayaran) &&
+            !isPaymentSettled(trxRes.data.status_pembayaran)
+          ) {
+            try {
+              await syncMidtransStatus(trxRes.data.id_transaksi);
+            } catch {
+              // Ignore 502 if user has not picked a channel yet
+            }
+          }
+        } catch {
+          // Fallback to public track endpoint below
+        }
+      }
+
+      if (!phone) {
+        if (!silent) {
+          showToast('Masukkan nomor WhatsApp pemesan untuk memperbarui status.', 'info');
+        }
+        return;
+      }
+
       const res = await trackGuestPesanan({
-        id_pesanan: createdOrder.id_pesanan,
-        no_telp: lastOrderPhone,
+        id_pesanan: trackedOrder.id_pesanan,
+        no_telp: phone,
       });
       setTrackedOrder(res.data);
-      setLivePaymentStatus(res.data.status_pembayaran);
-      setCreatedOrder((prev) =>
-        prev ? { ...prev, status_pesanan: res.data.status_pesanan } : prev
-      );
       setRecentGuestOrders(
         saveGuestRecentOrder({
           id_pesanan: res.data.id_pesanan,
-          no_telp: lastOrderPhone,
+          no_telp: phone,
           jenis_cucian: res.data.jenis_cucian,
           berat: res.data.berat,
           total_harga: res.data.total_harga,
@@ -497,42 +684,71 @@ export function usePelangganFlow({
       );
       if (isPaymentSettled(res.data.status_pembayaran)) {
         showToast('Pembayaran sudah terverifikasi lunas.', 'success');
-      } else {
+      } else if (!silent) {
         showToast(
           `Status pembayaran: ${getPaymentStatusMeta(res.data.status_pembayaran).label}.`,
           'info'
         );
       }
     } catch (err) {
-      const msg =
-        err instanceof ApiError ? err.message : 'Gagal memeriksa status pembayaran.';
-      showToast(msg, 'error');
+      if (!silent) {
+        const msg =
+          err instanceof ApiError ? err.message : 'Gagal memperbarui status pesanan.';
+        showToast(msg, 'error');
+      }
     } finally {
-      setIsCheckingPayment(false);
+      setIsRefreshingTracked(false);
     }
   };
 
-  const handlePayWithMidtrans = () => {
-    const currentTrx = createdOrder?.transaksi;
-    if (!currentTrx) return;
-
-    if (currentTrx.snap_token && typeof window !== 'undefined' && window.snap) {
-      window.snap.pay(currentTrx.snap_token, {
-        onSuccess: () => void handleRefreshPaymentStatus(),
-        onPending: () => void handleRefreshPaymentStatus(),
-        onError: () => showToast('Pembayaran Midtrans gagal diproses.', 'error'),
-        onClose: () => void handleRefreshPaymentStatus(),
+  const handlePayTrackedOrder = async () => {
+    if (!trackedOrder || isPayingTracked) return;
+    setIsPayingTracked(true);
+    try {
+      const forceNew = isPaymentRetryable(trackedOrder.status_pembayaran);
+      const snapRes = await createSnapByPesananId(
+        trackedOrder.id_pesanan,
+        { force_new: forceNew },
+        { skipAuthRefresh: !currentUser }
+      );
+      const mode = await openMidtransSnap({
+        snapToken: snapRes.data.snap_token,
+        snapUrl: snapRes.data.snap_url,
+        callbacks: {
+          onSuccess: () => {
+            showToast('Pembayaran berhasil diproses. Memperbarui status...', 'success');
+            void handleRefreshTrackedOrder({ silent: true });
+          },
+          onPending: () => {
+            showToast(
+              'Pembayaran menunggu penyelesaian. Ikuti instruksi di Midtrans.',
+              'info'
+            );
+            void handleRefreshTrackedOrder({ silent: true });
+          },
+          onError: () => {
+            showToast('Pembayaran Midtrans gagal diproses.', 'error');
+            void handleRefreshTrackedOrder({ silent: true });
+          },
+          onClose: () => {
+            void handleRefreshTrackedOrder({ silent: true });
+          },
+        },
       });
-      return;
+      if (mode === 'redirect') {
+        showToast('Halaman pembayaran Midtrans dibuka di tab baru.', 'info');
+      } else if (mode === 'unavailable') {
+        showToast('Tautan pembayaran Midtrans belum tersedia.', 'error');
+      }
+    } catch (err) {
+      const msg =
+        err instanceof ApiError
+          ? err.message
+          : 'Gagal membuka halaman pembayaran Midtrans.';
+      showToast(msg, 'error');
+    } finally {
+      setIsPayingTracked(false);
     }
-
-    if (currentTrx.snap_url) {
-      window.open(currentTrx.snap_url, '_blank', 'noopener,noreferrer');
-      showToast('Halaman pembayaran Midtrans dibuka di tab baru.', 'info');
-      return;
-    }
-
-    showToast('Tautan pembayaran Midtrans belum tersedia untuk transaksi ini.', 'error');
   };
 
   const handleTrackSubmit = async (data: GuestTrackFormValues) => {
@@ -679,6 +895,9 @@ export function usePelangganFlow({
     createdOrder,
     copiedKey,
     isCheckingPayment,
+    isLaunchingMidtrans,
+    isPayingTracked,
+    isRefreshingTracked,
     isLocating,
     isTracking,
     trackError,
@@ -718,6 +937,8 @@ export function usePelangganFlow({
     handleCreateOrder,
     handleRefreshPaymentStatus,
     handlePayWithMidtrans,
+    handlePayTrackedOrder,
+    handleRefreshTrackedOrder,
     handleTrackSubmit,
     handleTrackCreatedOrderNow,
     handleOpenRecentOrder,

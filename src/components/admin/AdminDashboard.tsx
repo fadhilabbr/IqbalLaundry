@@ -45,6 +45,7 @@ import { getPesananList, updatePesananStatusAdmin } from '@/lib/api/pesanan.api'
 import {
   confirmCashierPayment,
   getTransaksiByPesananId,
+  syncMidtransStatus,
 } from '@/lib/api/transaksi.api';
 import {
   buildGoogleMapsDirectionsUrl,
@@ -61,7 +62,9 @@ import { OUTLET_INFO } from '@/lib/outlet';
 import {
   ADMIN_STATUS_OPTIONS,
   getOrderStatusMeta,
+  getPaymentMethodLabel,
   getPaymentStatusMeta,
+  isCashPaymentMethod,
   ORDER_FILTER_STATUSES,
   PENGELUARAN_KATEGORI_META,
 } from '@/lib/status';
@@ -139,6 +142,7 @@ export default function AdminDashboard() {
   const [cashierMethod, setCashierMethod] = useState<'tunai_counter' | 'cod'>('tunai_counter');
   const [cashierCatatan, setCashierCatatan] = useState('Pelunasan tunai di kasir laundry');
   const [isConfirmingCashier, setIsConfirmingCashier] = useState(false);
+  const [isSyncingMidtrans, setIsSyncingMidtrans] = useState(false);
   const [isLoadingCashierTrx, setIsLoadingCashierTrx] = useState(false);
   const [cashierTrxInfo, setCashierTrxInfo] = useState<TransaksiInfo | null>(null);
   const [cashierTrxError, setCashierTrxError] = useState<string | null>(null);
@@ -618,6 +622,39 @@ export default function AdminDashboard() {
       );
     } finally {
       setIsConfirmingCashier(false);
+    }
+  };
+
+  const handleSyncMidtransAdmin = async () => {
+    const targetTrxId = cashierTrxInfo?.id_transaksi || transaksiIdInput.trim();
+    if (!targetTrxId || isSyncingMidtrans) return;
+    setIsSyncingMidtrans(true);
+    setCashierTrxError(null);
+    try {
+      const res = await syncMidtransStatus(targetTrxId);
+      const updatedTrx = res.data;
+      setCashierTrxInfo(updatedTrx);
+      setTransaksiIdInput(updatedTrx.id_transaksi);
+      if (cashierOrder?.id_pesanan) {
+        setTrxByOrderId((prev) => ({
+          ...prev,
+          [cashierOrder.id_pesanan]: updatedTrx,
+        }));
+      }
+      const statusLabel = getPaymentStatusMeta(updatedTrx.status_pembayaran).label;
+      showToast(`Status Midtrans disinkronkan: ${statusLabel}.`, 'success');
+      await fetchOrdersAndCouriers(ordersPage, statusFilter);
+    } catch (err) {
+      const msg =
+        err instanceof ApiError && err.status === 502
+          ? 'Transaksi belum tercatat di Midtrans — pelanggan kemungkinan belum memilih metode pembayaran di popup Snap.'
+          : err instanceof ApiError
+          ? err.message
+          : 'Gagal menyinkronkan status dari Midtrans.';
+      setCashierTrxError(msg);
+      showToast(msg, 'error');
+    } finally {
+      setIsSyncingMidtrans(false);
     }
   };
 
@@ -1896,11 +1933,44 @@ export default function AdminDashboard() {
                         {showManualTrxInput ? 'Sembunyikan' : 'Ubah ID manual'}
                       </button>
                     </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#475569]">
+                      <span>
+                        Metode:{' '}
+                        <strong className="text-[#0f2342]">
+                          {getPaymentMethodLabel(cashierTrxInfo.metode_pembayaran)}
+                        </strong>
+                      </span>
+                      {cashierTrxInfo.midtrans_order_id && (
+                        <span className="font-mono text-[10px] truncate max-w-[200px]">
+                          {cashierTrxInfo.midtrans_order_id}
+                        </span>
+                      )}
+                    </div>
                     {isCashierAlreadySettled && (
                       <p className="text-[11px] font-medium text-emerald-700">
                         Pembayaran untuk transaksi ini sudah lunas.
                       </p>
                     )}
+                    {!isCashierAlreadySettled &&
+                      !isCashPaymentMethod(cashierTrxInfo.metode_pembayaran) && (
+                        <button
+                          type="button"
+                          disabled={isSyncingMidtrans || isConfirmingCashier}
+                          onClick={() => void handleSyncMidtransAdmin()}
+                          className="mt-1 w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#c7dafc] bg-white hover:bg-[#eef4ff] text-[#1d56d8] font-semibold text-[11px] h-8 px-3 cursor-pointer active:scale-[0.98] disabled:opacity-60"
+                        >
+                          {isSyncingMidtrans ? (
+                            <CircleNotch size={13} weight="bold" className="animate-spin" aria-hidden="true" />
+                          ) : (
+                            <ArrowCounterClockwise size={13} weight="bold" aria-hidden="true" />
+                          )}
+                          <span>
+                            {isSyncingMidtrans
+                              ? 'Menyinkronkan Midtrans...'
+                              : 'Sinkronkan Status dari Midtrans'}
+                          </span>
+                        </button>
+                      )}
                   </div>
                 )}
 

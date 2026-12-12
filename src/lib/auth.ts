@@ -68,7 +68,12 @@ export function canRoleAccessPath(role: Role, pathname: string): boolean {
     return role === required;
   }
 
-  if (cleanPath === '/dashboard' || cleanPath.startsWith('/dashboard/')) {
+  if (
+    cleanPath === '/dashboard' ||
+    cleanPath.startsWith('/dashboard/') ||
+    cleanPath === '/pesanan' ||
+    cleanPath.startsWith('/pesanan/')
+  ) {
     return true;
   }
 

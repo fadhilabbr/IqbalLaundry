@@ -39,6 +39,12 @@ export async function getPesananList(params?: {
   });
 }
 
+export async function getPesananById(idPesanan: string) {
+  return apiFetch<PesananItem>(`/pesanan/${encodeURIComponent(idPesanan)}`, {
+    method: 'GET',
+  });
+}
+
 export async function updatePesananStatusAdmin(
   idPesanan: string,
   payload: UpdatePesananStatusAdminRequest

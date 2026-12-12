@@ -12,10 +12,7 @@ import {
   CircleNotch,
   Eye,
   EyeSlash,
-  ShieldCheck,
   SignIn,
-  Sparkle,
-  Truck,
   UserPlus,
   WarningCircle,
 } from '@phosphor-icons/react';
@@ -174,11 +171,10 @@ export default function LoginPage() {
         </Link>
       </header>
 
-      <main className="max-w-5xl mx-auto w-full py-6 sm:py-8 grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-        {/* Left: Auth Form Card */}
+      <main className="max-w-5xl mx-auto w-full flex-1 flex items-center justify-center py-6 sm:py-8">
         <section
           aria-labelledby="auth-heading"
-          className="animate-enter lg:col-span-7 w-full bg-white border border-[#dce5f0] rounded-2xl p-6 sm:p-8 shadow-[var(--shadow-card)] flex flex-col justify-between gap-6"
+          className="animate-enter w-full max-w-xl bg-white border border-[#dce5f0] rounded-2xl p-6 sm:p-8 shadow-[var(--shadow-card)] flex flex-col justify-between gap-6"
         >
           <div className="flex flex-col gap-6">
             <div>
@@ -537,73 +533,7 @@ export default function LoginPage() {
             </Link>
           </div>
         </section>
-
-        {/* Right: Deep Navy Architectural Showcase */}
-        <aside className="animate-enter lg:col-span-5 w-full bg-[#0f2342] text-white border border-[#1e3a66] rounded-2xl p-6 sm:p-8 shadow-[var(--shadow-elevated)] flex flex-col justify-between gap-6 relative overflow-hidden">
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-0 opacity-20 [background-image:linear-gradient(to_right,rgba(255,255,255,0.08)_1px,transparent_1px),linear-gradient(to_bottom,rgba(255,255,255,0.08)_1px,transparent_1px)] [background-size:28px_28px]"
-          />
-
-          <div className="relative space-y-2">
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-blue-200 bg-white/10 border border-white/15 px-2.5 py-1 rounded-md">
-              Sistem Terpadu Iqbal Laundry
-            </span>
-            <h2 className="text-xl font-bold tracking-tight text-white pt-1">
-              Satu Gerbang untuk Semua Peran
-            </h2>
-            <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-              Setelah masuk, sistem mengarahkan otomatis ke ruang kerja sesuai peran akun Anda.
-            </p>
-          </div>
-
-          <div className="relative space-y-3">
-            <div className="bg-white/6 border border-white/12 rounded-xl p-4 flex items-start gap-3">
-              <div className="size-9 rounded-lg bg-[#1d56d8] text-white flex items-center justify-center shrink-0">
-                <Sparkle size={18} weight="fill" aria-hidden="true" />
-              </div>
-              <div>
-                <p className="text-sm font-bold text-white">Portal Member</p>
-                <p className="text-xs text-slate-300 mt-0.5 leading-relaxed">
-                  Simpan alamat jemput, gunakan voucher promo, dan cetak invoice riwayat pesanan.
-                </p>
-              </div>
-            </div>
-
-            <div className="bg-white/6 border border-white/12 rounded-xl p-4 flex items-start gap-3">
-              <div className="size-9 rounded-lg bg-emerald-600 text-white flex items-center justify-center shrink-0">
-                <Truck size={18} weight="fill" aria-hidden="true" />
-              </div>
-              <div>
-                <p className="text-sm font-bold text-white">Portal Kurir</p>
-                <p className="text-xs text-slate-300 mt-0.5 leading-relaxed">
-                  Jadwal harian, rute Google Maps, status siaga, dan unggah foto bukti serah terima.
-                </p>
-              </div>
-            </div>
-
-            <div className="bg-white/6 border border-white/12 rounded-xl p-4 flex items-start gap-3">
-              <div className="size-9 rounded-lg bg-white/15 text-white border border-white/20 flex items-center justify-center shrink-0">
-                <ShieldCheck size={18} weight="fill" aria-hidden="true" />
-              </div>
-              <div>
-                <p className="text-sm font-bold text-white">Admin Outlet</p>
-                <p className="text-xs text-slate-300 mt-0.5 leading-relaxed">
-                  Kelola pesanan, tugaskan kurir, konfirmasi kasir, tarif layanan, dan laporan keuangan.
-                </p>
-              </div>
-            </div>
-          </div>
-
-          <p className="relative text-[11px] text-slate-400 border-t border-white/10 pt-4">
-            Autentikasi dilindungi token JWT pada cookie HttpOnly terenkripsi.
-          </p>
-        </aside>
       </main>
-
-      <footer className="max-w-5xl mx-auto w-full pt-4 border-t border-[#e2e8f0] text-center text-xs text-[#64748b] tabular-nums">
-        © 2026 Iqbal Laundry · Layanan Laundry Antar-Jemput Profesional
-      </footer>
     </div>
   );
 }

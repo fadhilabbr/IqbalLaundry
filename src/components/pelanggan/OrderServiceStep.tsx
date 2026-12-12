@@ -10,10 +10,10 @@ import {
   MagnifyingGlass,
   WarningCircle,
 } from '@phosphor-icons/react';
-import { OrderProgressStepper, StepContextHeader } from './OrderStepChrome';
+import { StepContextHeader } from './OrderStepChrome';
 import { formatRupiah } from '@/lib/format';
 import { BTN_PRIMARY, cn } from '@/lib/ui';
-import { GuestView, Layanan } from '@/types';
+import { Layanan } from '@/types';
 
 interface OrderServiceStepProps {
   isMemberEmbedded: boolean;
@@ -27,7 +27,6 @@ interface OrderServiceStepProps {
   onSelectService: (service: Layanan) => void;
   onOpenTerms: () => void;
   onProceed: () => void;
-  onNavigateStep: (view: GuestView) => void;
 }
 
 export default function OrderServiceStep({
@@ -42,7 +41,6 @@ export default function OrderServiceStep({
   onSelectService,
   onOpenTerms,
   onProceed,
-  onNavigateStep,
 }: OrderServiceStepProps) {
   return (
     <div className="animate-enter flex flex-col gap-5">
@@ -75,8 +73,6 @@ export default function OrderServiceStep({
             }
           />
         )}
-
-        <OrderProgressStepper currentView="PILIH_LAYANAN" onNavigate={onNavigateStep} />
 
         {servicesLoading ? (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">

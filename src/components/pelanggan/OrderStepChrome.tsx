@@ -1,9 +1,8 @@
 'use client';
 
 import React from 'react';
-import { ArrowLeft, Check, X } from '@phosphor-icons/react';
-import { BTN_SECONDARY, cn } from '@/lib/ui';
-import { GuestView } from '@/types';
+import { ArrowLeft, X } from '@phosphor-icons/react';
+import { BTN_SECONDARY } from '@/lib/ui';
 
 interface StepContextHeaderProps {
   backLabel: string;
@@ -46,94 +45,6 @@ export function StepContextHeader({
         )}
       </div>
     </div>
-  );
-}
-
-const ORDER_STEPS: Array<{
-  view: Extract<GuestView, 'PILIH_LAYANAN' | 'PESAN' | 'ALAMAT' | 'KONFIRMASI' | 'HASIL'>;
-  label: string;
-}> = [
-  { view: 'PILIH_LAYANAN', label: 'Layanan' },
-  { view: 'PESAN', label: 'Detail' },
-  { view: 'ALAMAT', label: 'Alamat' },
-  { view: 'KONFIRMASI', label: 'Review' },
-  { view: 'HASIL', label: 'Bayar' },
-];
-
-export function OrderProgressStepper({
-  currentView,
-  onNavigate,
-}: {
-  currentView: GuestView;
-  onNavigate: (view: GuestView) => void;
-}) {
-  const activeIdx = ORDER_STEPS.findIndex((s) => s.view === currentView);
-  if (activeIdx < 0) return null;
-
-  const isFinished = currentView === 'HASIL';
-
-  return (
-    <nav
-      aria-label="Tahap pemesanan"
-      className="bg-[#f8fafc] border border-[#e2e8f0] rounded-lg px-2.5 sm:px-3.5 py-2"
-    >
-      <ol className="grid grid-cols-5 gap-1.5 sm:gap-2">
-        {ORDER_STEPS.map((step, idx) => {
-          const isCompleted = idx < activeIdx;
-          const isCurrent = idx === activeIdx;
-          const canJumpBack = isCompleted && !isFinished;
-
-          const badge = (
-            <span
-              className={cn(
-                'size-5 rounded-full text-[11px] font-bold inline-flex items-center justify-center shrink-0 tabular-nums',
-                isCompleted && 'bg-emerald-600 text-white',
-                isCurrent && 'bg-[#1d56d8] text-white',
-                !isCompleted && !isCurrent && 'bg-white border border-[#cbd5e1] text-[#64748b]'
-              )}
-            >
-              {isCompleted ? <Check size={12} weight="bold" aria-hidden="true" /> : idx + 1}
-            </span>
-          );
-
-          const labelEl = (
-            <span
-              className={cn(
-                'text-[11px] sm:text-xs font-semibold truncate',
-                isCurrent && 'text-[#1d56d8] font-bold',
-                isCompleted && !isCurrent && 'text-[#0f172a]',
-                !isCompleted && !isCurrent && 'text-[#64748b]'
-              )}
-            >
-              {step.label}
-            </span>
-          );
-
-          return (
-            <li key={step.view} className="min-w-0">
-              {canJumpBack ? (
-                <button
-                  type="button"
-                  onClick={() => onNavigate(step.view)}
-                  className="w-full flex items-center gap-1.5 sm:gap-2 py-1 px-1.5 rounded-md hover:bg-white transition cursor-pointer text-left"
-                >
-                  {badge}
-                  {labelEl}
-                </button>
-              ) : (
-                <div
-                  aria-current={isCurrent ? 'step' : undefined}
-                  className="flex items-center gap-1.5 sm:gap-2 py-1 px-1.5"
-                >
-                  {badge}
-                  {labelEl}
-                </div>
-              )}
-            </li>
-          );
-        })}
-      </ol>
-    </nav>
   );
 }
 
